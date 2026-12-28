@@ -1,0 +1,41 @@
+Blasphemous Co-op | Instalação e testes
+2.8.52
+
+
+INSTALAÇÃO
+
+- Fechem o jogo e extraiam o ZIP completo diretamente na pasta que contém Blasphemous.exe. Usem a mesma versão nos dois PCs. Se a sessão usar servidor dedicado, atualizem também o servidor com o pacote correspondente. Para convidar, usem a lista de amigos do Steam. O atalho F9 usa o destinatário que cada jogador configurar localmente.
+
+
+ROTEIRO DE TESTES
+
+- Inicialização e sessão. Abram o jogo, passem da tela inicial, aceitem um convite e façam uma transição de sala. Desconectem o convidado pelo menu do mod e repitam encerrando a sessão no anfitrião, inclusive durante uma transição de sala. O convidado deve chegar ao menu inicial e escolher o próprio save para voltar ao jogo. Confiram o inventário e os avanços pessoais ao carregar o save.
+
+
+- Chefes. Alternem quem chega primeiro. Confiram se a entrada permite recuar enquanto a equipe se reúne. Comparem a câmera, o diálogo, a liberação dos controles, o primeiro ataque e a finalização. Repitam com o convidado carregando a arena mais devagar para conferir os primeiros efeitos. Na Crisanta, deixem um jogador para trás e confiram se quem chegou primeiro pode recuar antes do diálogo e da trava de câmera. Depois, terminem o diálogo em momentos diferentes e confiram se a chefe inicia o combate quando todos terminarem. Repitam na transição para Redux. Em Escribar, terminem o diálogo em momentos diferentes e confiram a liberação dos controles e o primeiro ataque. Repitam após a transição para Last Son of the Miracle. Expósito e Nossa Senhora da Face Chamuscada funcionaram como esperado nas partidas reportadas. Priorizem os chefes com pendências nas notas de versão. No Boss Rush, repitam Ten Piedad, Nossa Senhora, Três Angústias e Expósito e confiram a abertura, os efeitos e o retorno ao saguão.
+
+
+- Ataques de chefes. Em Quirce, comparem cada explosão do multi-dash e do arremesso da espada. Nas Amanecidas e em Laudes, fiquem em lados opostos e comparem o alvo, a mira, o alcance dos feixes, o efeito quando o feixe bate na parede, as minas e a direção das investidas. Nas Amanecidas e em Laudes, terminem a apresentação em momentos diferentes. O combate deve aguardar os dois. Em Laudes, reconectem após uma troca de arma e confiram a arma, o escudo e as plataformas antes do próximo ataque. No Sentinela, registrem a fase e a ação que produz qualquer explosão divergente.
+
+
+- Combate. No Ten Piedad, alternem quem atrai o chefe e confiram se ele persegue e ataca o convidado. Testem o dash através do corpo durante e fora da janela de passagem. Com a sincronização de inimigos ativa, alternem quem executa a sala. Testem projéteis em pé, agachado, no salto e no dash. Comparem o contato que cada pessoa vê, a perda de vida, a reação ao golpe e o sumiço do disparo. Com um perfurante, alinhem dois jogadores e confiram a passagem pelos dois. Tentem uma segunda entrada no mesmo disparo e comparem com a regra do ataque em jogo solo. Repitam com um ataque de múltiplos acertos e registrem quantos contatos o consomem. Em um disparo que some ao tocar o jogador, comparem o ponto em que desaparece e onde tocam os efeitos de impacto. Em um disparo com rastro ou emissor que liga ou desliga durante o voo, verifiquem o estado antes e depois da mudança, com outro jogador chegando durante o voo. Confiram também o disparo do Wall Enemy, o machado da Amanecida e os projéteis com partículas ou malha sem sprite, inclusive com um jogador entrando durante o voo. Observem a poeira do recuo do Penitente.
+
+
+- Impactos da Mea Culpa. A UniversalSwordSync foi confirmada em coop nos cenários relatados. Alternem quem ataca Melquíades, incluindo os carregadores, e repitam em inimigos comuns e no Confessor. Confiram a posição e o tipo das faíscas, o sangue quando o jogo o gerar e o som de cada contato perto e fora da tela. Testem também um golpe que atinja mais de um alvo.
+
+
+- Áudio. Comparem os sons com o emissor visível e fora da tela. Nas plataformas quebráveis, confiram se o outro jogador ouve o primeiro contato quando está perto e se o volume cai à medida que a plataforma fica distante fora da tela. Confiram também o som da quebra. Repitam perto e fora da tela com portões, alavancas, escadas acionáveis, paredes, elevadores e armadilhas. Entrem depois em uma sala com um mecanismo ainda em movimento e confiram se o loop aparece. Parem e reiniciem o mecanismo rapidamente, enquanto o som anterior ainda está sumindo. O loop novo deve continuar audível. Comparem com a entrada na sessão já na sala de um portão aberto. O portão deve aparecer aberto em silêncio, e uma abertura ao vivo deve ser audível de perto. Confiram se cada chegada pelo portal toca uma vez, inclusive após um fade longo. Comparem também o primeiro grito e as reentradas da Nossa Senhora. Para testar o repouso, o convidado deve entrar depois e se aproximar do inimigo antes que alguém o desperte. Confiram se o som já é audível de perto e, depois de despertar o inimigo, verifiquem o som quando ele voltar ao repouso. Repitam alternando anfitrião e convidado.
+
+
+- Mundo e viagem. Testem desafios, ondas e portões com um jogador chegando depois. As faíscas do vidro passaram no teste em coop. Em uma quebra ao vivo, confiram as faíscas da Mea Culpa e se o som de quebra toca uma vez para quem está perto. Repitam chegando depois. A passagem deve refletir o objeto já quebrado, em silêncio. Quebrem o mesmo tipo de objeto dos dois lados e comparem a orientação da animação nos dois PCs. Alternem quem puxa as alavancas comuns e confiram a descida da escada, sua colisão e os outros mecanismos nos dois clientes. Comparem a posição das cabines, as alavancas e a câmera em viagem. No elevador dos telhados, comparem nos dois PCs quais alavancas ficam disponíveis antes de entregar máscaras e após cada entrega. Alternem quem aciona a cabine. Confiram a chegada à sala superior, a liberação do controle, quem entra durante a viagem e a recuperação quando o piloto sai no meio do percurso. Repitam com duas chamadas quase simultâneas. Confiram também o topo das escadas.
+
+
+- Mapa e progresso. Comparem a nitidez do indicador em diferentes zooms e resoluções. Confiram o alinhamento com as células e as bordas do mapa, inclusive com faixas pretas. Com mapas diferentes ativos, revelem uma célula e um segredo. Confiram que aparecem no mapa correto do parceiro e continuam visíveis para quem entra depois. Usem saves diferentes para testar melhorias individuais, recompensas do Confessor e o avanço compartilhado das missões de história.
+
+
+AO REGISTRAR UMA FALHA
+
+- Guardem BepInEx/LogOutput.log dos dois PCs. Anotem a sala, a versão, quem chegou primeiro ou fez a ação e o que cada jogador viu. Para falhas visuais, juntem uma captura se possível.
+
+
+- Consultem NOTAS-DE-VERSAO.txt para saber quais pontos ainda estão abertos. Refaçam os testes já confirmados quando mexerem na área correspondente ou quando houver regressão.

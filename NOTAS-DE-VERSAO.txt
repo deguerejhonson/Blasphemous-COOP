@@ -1,0 +1,120 @@
+Blasphemous Co-op | Notas de versão
+2.8.52 | Protocolo de rede 12
+
+Histórico consolidado por assunto. O resultado mais recente de cada problema substitui os registros anteriores sobre o mesmo caso.
+
+
+CONFIRMADO EM COOP
+
+- Impactos da Mea Culpa (UniversalSwordSync). A sincronização universal dos impactos funcionou em coop nos cenários relatados, incluindo as faíscas do vidro (teste 2). O sistema replica as faíscas, o sangue e o som gerados pelas chamadas nativas da espada na posição do contato.
+
+
+- Bater de asas do PatrollingFlyingEnemy. Quem chegou primeiro só ouviu o som ao se aproximar do inimigo. Quem chegou depois também ouviu ao se aproximar, independentemente da posição de quem executava a sala.
+
+
+- Expósito. A luta funcionou como esperado no teste em coop reportado.
+
+
+- Nossa Senhora da Face Chamuscada. A luta pareceu funcionar como esperado na partida em coop reportada.
+
+
+- Culpa (teste 12). Aparição, som, repouso e permanência na câmera de morte foram validados. O item foi encerrado.
+
+
+- Rastros do Penitente (teste 27). Zambra e dash acompanharam a imagem do aliado com a duração esperada. Foi validado também o sumiço das sombras de inimigos mortos.
+
+
+- Sessão e progresso pessoal. Foram validados o retorno ao save individual e a preservação de inventário, querubins e melhorias nos cenários testados. O desbloqueio indevido de conquistas do convidado ficou sem recorrência.
+
+
+- Exploração e inimigos comuns. As rodadas anteriores confirmaram convite durante a introdução, transições de sala, retorno ao menu, variantes de pisos e plataformas, além de persistência de inimigos ao sair e voltar. Os resultados valem para os cenários testados.
+
+
+CORREÇÕES QUE AINDA PRECISAM DE TESTE EM COOP
+
+- Desconexão do convidado. A fonte ativa recupera o save pessoal e abre o menu inicial assim que o jogo puder trocar de cena. Falta testar ao sair por conta própria, quando o anfitrião encerra a sessão e durante uma transição de sala.
+
+
+- Plataformas quebráveis (testes 15/26). Na partida reportada, o som do primeiro contato remoto ainda escapava à regra de alcance. O som da quebra ficou inaudível naquele cenário, como esperado. Na fonte ativa, o áudio universal reproduz o primeiro contato na posição da plataforma, com a atenuação calculada para cada ouvinte. Falta retestar em coop com o outro jogador perto e longe.
+
+
+- Áudio do cenário. Na fonte ativa, elevadores, plataformas móveis, armadilhas, alavancas, portões, escadas acionáveis, paredes quebráveis e pontes destrutíveis usam a posição do emissor no mundo. Ações de áudio de cenário do PlayMaker usam o mesmo caminho. O convidado pode recuperar loops em andamento ao chegar depois. Cada reprodução tem seu próprio identificador, para que o fim de um loop em fade não interrompa seu substituto. O estado inicial restaura portões e outros objetos persistentes sem repetir o som da ação antiga. O grito da Nossa Senhora e a saída do teleporte após o fade também usam a atenuação compartilhada. A chegada pelo portal toca uma vez, mesmo que a ação nativa chegue depois da reprodução após o fade. Falta validar em coop perto, fora da tela, com entrada tardia e com reinício rápido de um mecanismo.
+
+
+- Sons de inimigos em repouso. O convidado ainda encontrava inimigos silenciosos até que eles saíssem do repouso e voltassem. Na fonte ativa, a recuperação volta a tentar os loops nativos do Coward Trapper, do Flying Portrait, do Homing Turret e do Reek Leader quando o som não inicia. A sincronização também detecta fontes Unity em loop e inicia os loops FMOD recebidos desde o início do evento. Roller, Axe Roller e Menina podem recuperar chamadas nativas de áudio quando o clipe de repouso contém o evento e a animação não consegue dispará-lo. Pendente de teste em coop com o convidado se aproximando dos inimigos antes de despertá-los.
+
+
+- Projéteis inimigos (teste 24). O agachamento passou no teste narrado da 2.8.51. Os acertos durante a esquiva ainda divergiam da imagem. Na fonte ativa, os disparos com hitbox replicada usam caixa, círculo ou cápsula nativos para verificar o contato entre quadros com o colisor do Penitente. O executor valida cada entrada no histórico do disparo e chama a rotina nativa, que aplica perfuração, contador de acertos e fim do voo. A saída seguida de nova entrada pode gerar outro contato. O convidado termina a reprodução quando o executor confirma o fim. Os disparos com sprite sincronizam imagem, visibilidade, cor e material em voo. As cópias dos prefabs sem sprite também recebem o estado de renderizadores e emissores, inclusive ao entrar durante o voo. Os efeitos pontuais de impacto continuam vinculados ao disparo.
+  Cobertura da fonte ativa. Projéteis sem sprite, formas de colisão sem suporte e armas com caminho próprio continuam com colisão nativa no executor. WallEnemyProjectile e PathFollowingProjectile da Amanecida do Machado ainda ficam fora do caminho geral de hitbox remota. Falta retestar esquiva, perfuração, múltiplos acertos, fim do voo e entrada tardia em coop.
+
+
+- Poeira de recuo do Penitente. Na fonte ativa, o observador chama a rotina nativa ThrowbackDust com o animador e a orientação do jogador atingido. Falta validar a posição e o lado do efeito em coop.
+
+
+- Rastro da Mea Culpa. O convidado via o rastro padrão nos golpes da arma melhorada. Na fonte ativa, o rastro remoto usa o animador nativo da arma com o tipo, o nível, a cor, a direção e a velocidade do golpe. Os golpes agachados e para cima passam pelo mesmo caminho, e a repetição de golpes no chão usa a chamada nativa de retomada da animação. Falta testar os rastros em coop com níveis de arma diferentes.
+
+
+- Ten Piedad. O anfitrião executa a luta compartilhada depois que o grupo termina a apresentação. No teste mais recente, o convidado parecia ficar fora da mira e o dash não atravessava o chefe no momento esperado. O log da 2.8.50 registra trocas de alvo para o convidado. Na fonte ativa, a visão, os ataques de perto e a mira do cuspe usam o jogador selecionado. O colisor do corpo segue a pose do anfitrião no convidado para reproduzir a janela nativa de passagem. Falta retestar a perseguição e o dash em coop.
+
+
+- Crisanta. Na partida da 2.8.50, cada jogador teve sua própria apresentação. Depois, o combate ficou travado e o anfitrião conseguia golpear a chefe. Na fonte ativa, a arena espera pelo grupo antes do diálogo e das travas de câmera e controle. O anfitrião libera a apresentação nativa para todos e só ativa a IA quando cada jogador chega ao fim dela. A Crisanta fica protegida contra golpes até o início do combate. Falta retestar a abertura e a transição para Redux em coop.
+
+
+- Início das Três Angústias. A área da arena reúne o grupo antes da apresentação. O log da 2.8.49 registrou um erro no acesso à árvore de comportamento durante a abertura. A fonte ativa usa um acesso compatível com o jogo instalado. Falta validar a abertura em coop.
+
+
+- Três Angústias. No teste em coop, quase toda a luta sincronizou. Para o convidado, o laser da forma fundida ainda mostrava efeitos e cores incorretos, e as agulhas das formas menores ficavam invisíveis. Na fonte ativa, o laser usa a área de ataque nativa com a posição, a rotação e a cor do anfitrião. O disparo das agulhas usa o traço nativo e os efeitos que acompanham o tiro, com a direção e o alcance registrados no anfitrião. Falta validar esses dois ataques em coop.
+
+
+- Melquíades. Falta conferir os impactos da Mea Culpa nos carregadores e o sprite do rosto da caveira em repouso, durante o riso e ao receber golpes.
+
+
+- Sierpes. O convidado via impactos deslocados, ataques da cauda fora de sincronia, o raio da cauda saindo de outro ponto, orbes azuis com rastros após o acerto e a descarga que cruza a tela incompleta. Na fonte ativa, o contato confirmado na língua usa a rotina compartilhada da espada. A cauda segue a pose e a animação do anfitrião, e a origem, a mira e o disparo do raio da cauda vêm do anfitrião. As descargas que cruzam a tela seguem a cadeia e a posição da luta do anfitrião. Com a sincronização de inimigos ativa, cada orbe escuro replica a trajetória e o material, e seu rastro some junto com ele ao atingir ou expirar. Falta validar esses efeitos em coop.
+
+
+- Escribar e Last Son of the Miracle. O convidado relatou ataques antes de o grupo terminar a introdução, explosões divergentes e uma luta separada após a transição, com a espada voadora invisível. No teste mais recente, os jogadores ficaram presos após o diálogo inicial. Na fonte ativa, as duas formas de Escribar registram o término da apresentação antes de a sequência nativa trocar de corrotina. O combate só é liberado depois da confirmação do grupo. A saída para a segunda arena segue a transição nativa do anfitrião, e a espada replica presença, pose e animação. Falta retestar a liberação dos controles e o primeiro ataque nas duas fases. Áreas de ataque e explosões usam os pontos de criação do anfitrião. O Sentinela usa o alvo do anfitrião nos pontos de mira e de deslocamento identificados. A explosão carregada mantém a sincronização de sua emissão nativa. Falta identificar em partida a emissão que diverge e conferir a abertura dessa arena.
+
+
+- Quirce. Na fonte ativa, as explosões do multi-dash e do arremesso da espada são criadas pelo anfitrião. O convidado executa o efeito nativo no ponto da criação recebida. As áreas observadas usam o transporte compartilhado de efeitos. Falta validar as explosões e a espera antes da influência de câmera em coop.
+
+- Amanecidas e Laudes. Na fonte ativa, o combate aguarda os jogadores vivos na arena terminarem a apresentação. Ao entrar durante uma luta de Laudes, o convidado recupera a arma e a configuração atual de plataformas antes de reproduzir os ataques. A ação leva a posição e a orientação do alvo do anfitrião para as rotinas nativas de mira. Os feixes instantâneos identificados reaproveitam a reprodução nativa das Três Angústias. A origem, o ângulo e o alcance final vêm do anfitrião, e o lançador nativo conserva a detecção da geometria para exibir o impacto na parede. As emissões de áreas e minas observadas passam pelo transporte compartilhado de efeitos. Falta validar as quatro armas e as trocas de fase em coop.
+
+- Efeitos transitórios de chefes. Quando a mensagem chega antes de o ator existir no convidado, a fonte ativa guarda o efeito recente e chama sua rotina de reprodução assim que o ator fica disponível. Falta retestar em partida com carregamentos diferentes.
+
+
+- Outros chefes. Esdras e Perpetva e Isidora têm sincronização de arena, apresentação ou combate conforme a luta. No Boss Rush, Ten Piedad, Nossa Senhora, Três Angústias e Expósito passam pelas rotas de sincronização dos mesmos chefes na campanha, com os estados de apresentação e os nomes de cena próprios do modo. Falta retestar a abertura, a luta e o retorno ao saguão de cada variante em coop.
+
+
+- Eventos do mapa e Confessor. Emboscadas, desafios e ondas foram ligados ao estado da sala. Arenas em grupo aguardam os jogadores, e o estado atual pode ser recuperado por quem chega depois. As recompensas do Confessor pertencem ao save individual. Falta validar também passagens abertas por eventos, como a parede do Bell Carrier.
+
+
+- Cenas e missões. A Dama das Seis Dores, os altares da Mea Culpa e a cena pessoal do Espinho seguem a visita de cada jogador. Em cenas de história como as de Escribar e Jibrael, quem cumpre o requisito pode prosseguir de imediato e o avanço é compartilhado com a equipe.
+
+
+- Descobertas do mapa. As células são compartilhadas pelo mapa e pelas coordenadas. Segredos revelados durante a sessão usam a mesma chamada nativa no parceiro e também são enviados a quem chega depois. Falta comparar clientes com mapas ativos diferentes e testar uma reconexão.
+
+
+- Vidro e outros quebráveis. Quando a quebra é confirmada, o observador aplica a orientação produzida pelo golpe antes de disparar a animação nativa. O áudio universal captura o som na chamada nativa do objeto. As faíscas da Mea Culpa continuam a vir da UniversalSwordSync. Falta testar golpes dos dois lados, som ao vivo uma vez e passagem para quem observa ou chega depois.
+
+
+PENDÊNCIAS DE INVESTIGAÇÃO
+
+- Ícone do mapa (teste 16). O indicador continuava pixelado. O log mostra que a interface reduzia o retrato a cerca de 12 × 12 pixels antes de ampliar a tela. Na fonte ativa, o indicador é desenhado na resolução da janela, alinhado à área de exibição do mapa. Falta validar a nitidez e o alinhamento em coop.
+
+
+- Elevadores (testes 29/30). A alavanca central Picos–Albero foi validada na rodada reportada. O elevador dos telhados continua pendente. A inspeção do jogo instalado confirmou que a fechadura das três máscaras libera os andares 2, 3 e 4, que o jogo ajusta a disponibilidade das alavancas conforme o andar e que há travas temporárias de controle na entrada e na viagem. A sala principal D06Z01S01 e a chegada superior D06Z01S19 têm cabines nativas distintas que representam o mesmo elevador.
+  No protocolo 12, o elevador é o primeiro mecanismo do UniversalWorldSync. O servidor reserva a viagem antes de iniciar o movimento nativo e mantém um único andar confirmado e um destino para as duas salas. Se o piloto sair, o mecanismo conclui o percurso no destino reservado. As alavancas da sala principal usam o andar confirmado e os desbloqueios das máscaras. Falta repetir os testes dos dois lados, inclusive com chamadas simultâneas e entrada ou saída durante a viagem.
+
+
+- Alavancas do mundo. A escada acionada por uma alavanca não desceu para o observador. Na fonte ativa, os jogadores na mesma sala executam os acionamentos e os eventos nativos das alavancas comuns. Falta retestar a escada, outros mecanismos e a entrada posterior na sala.
+
+
+- Escadas (teste 6). A entrada e a saída pelo topo continuam em investigação.
+
+
+REDE E INICIALIZAÇÃO
+
+- O pacote 2.8.52 usa o protocolo 12 e foi separado sem DebugTools. Cliente e servidor devem ser atualizados juntos. O convite pelo Steam usa a seleção de amigos do jogador, e o atalho F9 começa sem destinatário.
+
+
+- A correção da tela preta após pressionar um botão entrou na 2.8.47. A inicialização da 2.8.51 ainda precisa ser conferida no jogo.

@@ -1,0 +1,106 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <LangVersion>latest</LangVersion>
+
+    <Title>Multiplayer</Title>
+    <Product>Multiplayer</Product>
+    <Authors>Damocles</Authors>
+    <Company>Damocles</Company>
+    <Description>A multiplayer mod that allows you to play Blasphemous cooperatively or against other people</Description>
+    <!-- Version handled in Directory.Build.props -->
+
+    <TargetName>BlasClient</TargetName>
+    <GeneratePackageOnBuild>True</GeneratePackageOnBuild>
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+    <DocumentationFile>bin\$(Configuration)\$(TargetName).xml</DocumentationFile>
+    <RepositoryUrl>https://github.com/BrandenEK/Blasphemous.Multiplayer</RepositoryUrl>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Blasphemous.CheatConsole" Version="1.1.0" />
+    <PackageReference Include="Blasphemous.GameLibs" Version="4.0.67" />
+    <PackageReference Include="Blasphemous.ModdingAPI" Version="3.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\Guilt\*.png" LogicalName="Guilt.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets\PlayerIndicators\*.png" LogicalName="PlayerIndicators.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets\MultiplayerMenu\*.png" LogicalName="MultiplayerMenu.%(Filename)%(Extension)" />
+    <ProjectReference Include="..\Blasphemous.Multiplayer.Common\Blasphemous.Multiplayer.Common.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="SimpleTCP">
+      <HintPath>..\resources\data\SimpleTCP.dll</HintPath>
+    </Reference>
+    <!-- Blasphemous ships Newtonsoft.Json 11 in its Unity Managed folder. -->
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>..\resources\data\Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Reuse the existing room/progress relay in-process for Steam-hosted sessions. -->
+  <ItemGroup>
+    <Compile Include="..\Blasphemous.Multiplayer.Server\Server.cs" Link="EmbeddedServer\Server.cs" />
+    <Compile Include="..\Blasphemous.Multiplayer.Server\UniversalWorldSynchronization.cs" Link="EmbeddedServer\UniversalWorldSynchronization.cs" />
+    <Compile Include="..\Blasphemous.Multiplayer.Server\ClientSendQueue.cs" Link="EmbeddedServer\ClientSendQueue.cs" />
+    <Compile Include="..\Blasphemous.Multiplayer.Server\Models\PlayerInfo.cs" Link="EmbeddedServer\Models\PlayerInfo.cs" />
+    <Compile Include="..\Blasphemous.Multiplayer.Server\Models\TeamInfo.cs" Link="EmbeddedServer\Models\TeamInfo.cs" />
+  </ItemGroup>
+
+  <Target Name="Development" AfterTargets="PostBuildEvent" Condition="'$(SkipCoopPublish)' != 'true'">
+
+    <!-- Update dependencies -->
+    <Copy SourceFiles="$(OutDir)Blasphemous.Multiplayer.Common.dll" DestinationFolder="$(SolutionDir)\resources\data" SkipUnchangedFiles="true" />
+
+    <!-- Get plugin & resources -->
+    <ItemGroup>
+      <PluginDll Include="$(TargetPath)" />
+      <Resources Include="$(SolutionDir)\resources\**\*.*" />
+    </ItemGroup>
+
+    <!-- Get export directories -->
+    <PropertyGroup>
+      <PublishFolder>$(SolutionDir)\publish\$(TargetName)</PublishFolder>
+    </PropertyGroup>
+
+    <!-- Export to dev folder -->
+    <!-- Deploy to a live game install only when explicitly requested. -->
+    <Copy SourceFiles="@(Resources)" DestinationFolder="$(DevFolder)\%(RecursiveDir)" SkipUnchangedFiles="true" Condition="'$(DeployToGame)' == 'true' and '$(DevFolder)' != ''" />
+    <Copy SourceFiles="@(PluginDll)" DestinationFolder="$(DevFolder)\plugins" SkipUnchangedFiles="true" Condition="'$(DeployToGame)' == 'true' and '$(DevFolder)' != ''" />
+
+    <!-- Export to publish folder -->
+    <RemoveDir Directories="$(PublishFolder)" />
+    <Copy SourceFiles="@(Resources)" DestinationFolder="$(PublishFolder)\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(PluginDll)" DestinationFolder="$(PublishFolder)\plugins" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(SolutionDir)NOTAS-DE-VERSAO.txt" DestinationFolder="$(PublishFolder)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(SolutionDir)LEIA-ME.txt" DestinationFolder="$(PublishFolder)" SkipUnchangedFiles="true" />
+    <ZipDirectory SourceDirectory="$(PublishFolder)" DestinationFile="$(PublishFolder)\..\$(TargetName).zip" Overwrite="true" />
+
+  </Target>
+
+  <Target Name="AddGeneratedFile" BeforeTargets="BeforeCompile;CoreCompile" Inputs="$(MSBuildAllProjects)" Outputs="$(IntermediateOutputPath)GeneratedFile.cs">
+
+    <!-- Create ModInfo class from relevant data -->
+    <PropertyGroup>
+      <GeneratedText>
+        <![CDATA[ namespace $(RootNamespace) { internal static class ModInfo { public const string MOD_ID = "$(AssemblyName)"%3B public const string MOD_NAME = "$(Product)"%3B public const string MOD_AUTHOR = "$(Company)"%3B public const string MOD_VERSION = "$(Version)"%3B } } ]]>
+      </GeneratedText>
+      <GeneratedFilePath>$(IntermediateOutputPath)ModInfo.cs</GeneratedFilePath>
+    </PropertyGroup>
+
+    <!-- Write ModInfo data to intermediate output -->
+    <ItemGroup>
+      <Compile Include="$(GeneratedFilePath)" />
+      <FileWrites Include="$(GeneratedFilePath)" />
+    </ItemGroup>
+    <WriteLinesToFile Lines="$(GeneratedText)" File="$(GeneratedFilePath)" WriteOnlyWhenDifferent="true" Overwrite="true" />
+
+  </Target>
+  
+</Project>
+

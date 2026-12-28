@@ -1,0 +1,36 @@
+Blasphemous Co-op 2.8.52
+Independent community continuation by degvere
+
+Original Blasphemous Multiplayer
+https://github.com/BrandenEK/Blasphemous.Multiplayer
+Programming and design — BrandenEK, EltonZhang777
+Original translations — ConanCimmerio, EltonZhang777, RocherBrockas
+Copyright (c) 2023 Branden Wood. See LICENSE.md.
+
+Blasphemous — The Game Kitchen / Team17
+This community mod is not officially affiliated with the developer or publisher.
+Thanks to everyone who tested co-op and shared reports.
+
+Client dependencies and source references
+BepInEx 5.4.23.4 — https://github.com/BepInEx/BepInEx/tree/02413dd28c9a1d090f0d1d6fbb3ee4b775daec72
+UnityDoorstop 4.4.1 (winhttp.dll) — https://github.com/NeighTools/UnityDoorstop/tree/v4.4.1
+MultiFolderLoader 2.0.0 — https://github.com/BepInEx/BepInEx.MultiFolderLoader/tree/381b67b977ee62e9a5f3e9fabb0bb86fc1f0aed5
+HarmonyX 2.9.0 — https://github.com/BepInEx/HarmonyX/tree/v2.9.0
+HarmonyXInterop — https://github.com/BepInEx/BepInEx.Harmony/tree/d4cdcb4cdeac14a0b77012165f5f5a9f5032a9fa
+Mono.Cecil 0.10.4 — https://github.com/jbevain/cecil/tree/0.10.4
+MonoMod — https://github.com/MonoMod/MonoMod/tree/v22.01.29.01
+Blasphemous Modding API 3.0.1 — https://github.com/BrandenEK/Blasphemous.ModdingAPI/tree/0cc1b134bf8fa9aec20baa9d8efc749e4edc1d8b
+Blasphemous Cheat Console 1.1.0 — https://github.com/BrandenEK/Blasphemous.CheatConsole/tree/d9ff6b48b58212b450806ddb99ca27cb266e8db7
+Newtonsoft.Json — https://github.com/JamesNK/Newtonsoft.Json/tree/bdfeb80d3eb277241ce8f051a360c9461b33afc5
+
+Shared dependencies
+Blasphemous.Multiplayer.Common — shared project library
+SimpleTCP — bundled binary from https://github.com/BrandenEK/Blasphemous.Multiplayer/tree/master/resources/data
+Upstream project reference — https://github.com/BrandonPotter/SimpleTCP
+The exact upstream SimpleTCP revision has not been established.
+
+Standalone server
+Basalt.CommandParser 2.0.0 — https://github.com/BrandenEK/Basalt.CommandParser/tree/6eb56c4104756b5e26dadd2f56525d7c7d9a8e53
+Requires the Microsoft .NET 8 runtime.
+
+Third-party licenses are provided in Licencas for the components of each package.

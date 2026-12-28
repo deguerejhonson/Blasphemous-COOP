@@ -1,0 +1,10 @@
+<linker>
+  <assembly fullname="SimpleTCP">
+    <type fullname="SimpleTCP.SimpleTcpServer" preserve="nothing">
+      <field name="_listeners" />
+    </type>
+    <type fullname="SimpleTCP.Server.ServerListener" preserve="nothing">
+      <property name="ConnectedClients" />
+    </type>
+  </assembly>
+</linker>
