@@ -2,7 +2,7 @@
 
 An unofficial cooperative multiplayer mod for Blasphemous.
 
-## Public Beta - Testers Wanted!
+## Public Beta - Feedback Wanted!
 
 I'm looking for players to test the mod, report bugs
 and provide feedback.
