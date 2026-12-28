@@ -2,7 +2,7 @@
 
 **One pilgrimage. Multiple Penitents.**
 
-**[⬇ Download Blasphemous COOP — Public Beta v2.8.52](https://github.com/deguerejhonson/Blasphemous-COOP/releases/latest)**
+**[⬇️ Download Blasphemous COOP — Latest Release](https://github.com/deguerejhonson/Blasphemous-COOP/releases/latest)**
 
 **Status:** Public Beta · Windows / Steam · Feedback Welcome
 
