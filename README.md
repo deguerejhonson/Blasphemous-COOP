@@ -2,6 +2,10 @@
 
 **One pilgrimage. Multiple Penitents.**
 
+**[⬇ Download Blasphemous COOP — Public Beta v2.8.52](https://github.com/deguerejhonson/Blasphemous-COOP/releases/tag/v2.8.52)**
+
+**Status:** Public Beta · Windows / Steam · Feedback Welcome
+
 Experience the world of Blasphemous together in a cooperative multiplayer adventure.
 
 Blasphemous COOP is an extensive community-developed multiplayer mod for the original Blasphemous, expanding the game's single-player experience into a shared journey through Cvstodia.
