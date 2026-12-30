@@ -89,5 +89,3 @@ jobs:
         asset_name: ${{ env.SERVER_NAME }}-osx-x64.zip
         asset_content_type: application/zip
 
-    - name: Upload Nuget
-      run: dotnet nuget push **\*.nupkg -k ${{ secrets.NUGET_API_KEY }} -s https://api.nuget.org/v3/index.json
