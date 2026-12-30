@@ -27,7 +27,7 @@ public enum NetworkType
     BossIntroStart = 21,
     PlayerAudio = 22,
     ProximityActivation = 23,
-    BossProximityReady = 24,
+    BossReadiness = 24,
     BossBlockStart = 25,
     ElderAction = 26,
     BreakableState = 27,
@@ -42,4 +42,6 @@ public enum NetworkType
     WorldBaseline = 36,
     BossChoreography = 37,
     UniversalWorldState = 38,
+    PositionSeed = 39,
+    Projectile = 40,
 }

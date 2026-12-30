@@ -49,6 +49,11 @@ internal static class WorldLeverSync
         {
             RecordingLinkedProgress = true;
             Send(__instance, "targets");
+#if COOP_DEBUG_TOOLS
+            foreach (var target in __0)
+                if (target != null)
+                    ModLog.Info($"[CoopDiag][Lever] room={Room} lever={Key(__instance)} target={target.name}");
+#endif
         }
     }
 

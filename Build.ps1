@@ -1,15 +1,17 @@
 param(
     [switch]$Restore,
+    [switch]$DebugTools,
     [switch]$ClientOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$dotnetExe = Join-Path $env:USERPROFILE '.dotnet\dotnet.exe'
+$dotnetRoot = Join-Path $env:USERPROFILE '.dotnet'
+$dotnetExe = Join-Path $dotnetRoot 'dotnet.exe'
+
 if (-not (Test-Path -LiteralPath $dotnetExe)) {
-    $dotnetExe = (Get-Command dotnet.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    throw "SDK .NET não encontrado em $dotnetExe"
 }
-$dotnetRoot = Split-Path -Parent $dotnetExe
 
 $appDataRoot = Join-Path $repoRoot '.build-profile'
 New-Item -ItemType Directory -Path (Join-Path $appDataRoot 'NuGet') -Force | Out-Null
@@ -24,9 +26,7 @@ $env:NUGET_PACKAGES = Join-Path $repoRoot '.nuget-packages'
 $env:APPDATA = $appDataRoot
 $env:PATH = "$dotnetRoot;$env:PATH"
 
-$needsRestore = Get-ChildItem -LiteralPath $repoRoot -Directory -Filter 'Blasphemous.Multiplayer.*' |
-    Where-Object { -not (Test-Path -LiteralPath (Join-Path $_.FullName 'obj\project.assets.json')) }
-if ($Restore -or $needsRestore) {
+if ($Restore) {
     & $dotnetExe restore (Join-Path $repoRoot 'Blasphemous.Multiplayer.sln') `
         --configfile (Join-Path $appDataRoot 'NuGet\NuGet.Config') `
         --source 'https://api.nuget.org/v3/index.json' `
@@ -53,7 +53,7 @@ $buildVersion = '{0}.{1}.{2}' -f $currentVersion.Major, $currentVersion.Minor, (
 
 & $dotnetExe build $target `
     -c Release --no-restore -m:1 -p:MSBuildEnableWorkloadResolver=false `
-    -p:NuGetAudit=false "-p:Version=$buildVersion" @buildOptions
+    -p:NuGetAudit=false "-p:Version=$buildVersion" "-p:CoopDebugTools=$($DebugTools.IsPresent)" @buildOptions
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $plugin = if ($ClientOnly) {

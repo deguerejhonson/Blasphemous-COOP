@@ -85,12 +85,19 @@ internal static class SpecialEncounterSync
     private static int _actorsReadyAfterFrame;
     private static float _nextRequest;
     private static PerpetuaBehaviour _perpetva;
-    private static readonly Queue<Vector2> PendingLightning = new();
+    private struct LightningCue
+    {
+        internal Vector2 Point;
+        internal float Stamp, Arrival;
+    }
+
+    private static readonly Queue<LightningCue> PendingLightning = new();
 
     internal static bool IsWaiting => _phase == RoomEncounter.Waiting && (_startRequested || _readiness != null);
 
     internal static void ClearRoom()
     {
+        BossReadiness.ClearSpecial();
         _arena = null;
         _phase = _applied = RoomEncounter.Waiting;
         _replaying = null;
@@ -106,6 +113,7 @@ internal static class SpecialEncounterSync
     {
         if (RoomEncounter.IsFinished(_phase))
             return;
+        BossReadiness.ClearSpecial();
         if (_applied != RoomEncounter.Waiting && _arena?.Machine != null)
         {
             StopWave(_arena);
@@ -194,7 +202,12 @@ internal static class SpecialEncounterSync
             if (PerpetvaCollider(_perpetva) is Collider2D collider && collider != null)
                 collider.enabled = true;
             while (PendingLightning.Count != 0)
-                PlayLightning(_perpetva, PendingLightning.Dequeue());
+            {
+                var next = PendingLightning.Peek();
+                if (EnemyTimeline.Ready && EnemyTimeline.RenderTime < next.Stamp &&
+                    Time.unscaledTime - next.Arrival < 0.18f) break;
+                PlayLightning(_perpetva, PendingLightning.Dequeue().Point);
+            }
         }
     }
 
@@ -242,6 +255,8 @@ internal static class SpecialEncounterSync
 
         bool ready = executor && _waitSent && _readiness != null && CanStart(arena) &&
             BossSyncManager.PartyIsAtArena(room, _readiness);
+        if (executor && _readiness != null && _readiness.ReadySince >= 0f &&
+            !BossReadiness.CheckSpecialEntrance()) ready = false;
         if (Time.unscaledTime < _nextRequest ||
             (!ready && (executor || !_startRequested || _waitSent)))
             return;
@@ -728,7 +743,7 @@ internal static class SpecialEncounterSync
         private static void Postfix(BossSpawnedAreaAttack __instance, Entity __0)
         {
             if (__0 is Enemy enemy && IsScriptedActor(enemy) && EnemySync.IsAuthoritativeEnemy(enemy))
-                EnemyProjectileSync.ObserveNativeEffect(enemy, __instance.gameObject, null);
+                UniversalProjectileSync.ObserveNativeEffect(enemy, __instance.gameObject, null, fastParticles: true, immediate: true);
         }
     }
 
@@ -818,17 +833,22 @@ internal static class SpecialEncounterSync
         {
             if (__instance != _perpetva || !EnemySync.IsAuthoritativeEnemy(__instance.Perpetua))
                 return;
-            EnemySync.SendRoomEvent(string.Format(CultureInfo.InvariantCulture,
+            BossPlayback.SendRoomEffect(string.Format(CultureInfo.InvariantCulture,
                 RoomEncounter.LightningMessage + "/{0:0.###}/{1:0.###}", __0.x, __0.y));
         }
     }
 
     internal static void ReceiveLightning(string[] parts)
     {
-        if (parts.Length == 4 && RoomEncounter.Find(parts[0]) == RoomEncounterKind.Perpetva &&
+        if (parts.Length != 4) return;
+        if (!BossPlayback.TakeStamp(ref parts[3], out float stamp)) stamp = 0f;
+        if (RoomEncounter.Find(parts[0]) == RoomEncounterKind.Perpetva &&
             _phase != RoomEncounter.Waiting && !RoomEncounter.IsFinished(_phase) && PendingLightning.Count < 32 &&
             InteractableSoundSync.TryNumber(parts[2], out float x) && InteractableSoundSync.TryNumber(parts[3], out float y))
-            PendingLightning.Enqueue(new Vector2(x, y));
+            PendingLightning.Enqueue(new LightningCue
+            {
+                Point = new Vector2(x, y), Stamp = stamp, Arrival = Time.unscaledTime
+            });
     }
 
     private static void PlayLightning(PerpetuaBehaviour actor, Vector2 point)

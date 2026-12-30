@@ -131,7 +131,7 @@ internal static class EnemyTrapSync
             if (executor)
             {
                 owner.Behaviour.AddTrap(effect);
-                EnemyProjectileSync.ObserveNativeEffect(owner, effect.gameObject, null);
+                UniversalProjectileSync.ObserveNativeEffect(owner, effect.gameObject, null);
             }
         }
         if (trap.Replica && trap.Native != null)

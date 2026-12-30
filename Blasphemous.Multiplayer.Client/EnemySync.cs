@@ -54,10 +54,52 @@ internal static class EnemySync
     private static EnemySpawnPoint _reopeningSpawn;
     private static string _authority;
     internal const float SnapshotInterval = 1f / 60f;
-    private static float _nextRefresh, _nextMotion, _nextEffectFrames, _nextTargeting;
+    internal const double EffectInterval = 1.0 / 30.0;
+    private static double _nextEffectFrames;
+    private static float _nextRefresh, _nextMotion, _nextTargeting;
+
+    // Keep the 30 Hz grid across frame rounding. After a stall, send one current
+    // sample and restart from now rather than replaying missed ticks in a burst.
+    internal static bool EffectSampleDue(float now, ref double next)
+    {
+        if (now + 0.0005 < next)
+            return false;
+        next = (next == 0 || now - next >= EffectInterval ? now : next) + EffectInterval;
+        return true;
+    }
+
     private static int _rewardSequence, _roomVersion, _initializeSpawnsAfterFrame;
     private static long _receivedEventOrder;
     private static bool _roomReady, _snapshotReceived, _resetRoom, _spawnsReconciled, _applyingDamage, _applyingPlayerHit;
+
+#if COOP_DEBUG_TOOLS
+    private static Cadence _cadence;
+
+    private struct Cadence
+    {
+        private float _start;
+        private int _frames;
+        internal int MotionTicks, EffectTicks, Received, Replaced, Samples, Starved, NativePoses, Skipped, Sent;
+
+        internal void Report(float now)
+        {
+            if (_frames++ == 0)
+                _start = now - Time.unscaledDeltaTime;
+            float seconds = now - _start;
+            if (seconds < 5f)
+                return;
+            if (Enemies.Count > 0 || Received != 0)
+            {
+                string detail = Executor
+                    ? $"motionHz={MotionTicks / seconds:F1} effectHz={EffectTicks / seconds:F1} sent={Sent} skipped={Skipped}"
+                    : $"received={Received} replaced={Replaced} pastLastSample={Starved}/{Samples} bufferMs={EnemyTimeline.Delay * 1000f:F1} clipPoses={NativePoses}";
+                ModLog.Info($"[CoopEnemyTiming] room={Room} executor={Executor} " +
+                    $"fps={_frames / seconds:F1} fixedMs={Time.fixedDeltaTime * 1000f:F1} {detail}");
+            }
+            this = default;
+        }
+    }
+#endif
 
     private sealed class Replica
     {
@@ -77,6 +119,8 @@ internal static class EnemySync
         internal RemoteTransformSmoother MotionSmoother;
         internal readonly Queue<VisualSnapshot> Visuals = new();
         internal long PresentedOrder;
+        internal float LastStamp = -1f;
+        internal readonly EnemySpritePlayback Clip = new();
     }
 
     private readonly struct RoomEvent
@@ -96,8 +140,8 @@ internal static class EnemySync
     private struct VisualSnapshot
     {
         internal float Time;
-        internal float Phase;
-        internal int StateHash;
+        internal float Phase, Rate;
+        internal int StateHash, ClipKey;
         internal Vector3 SpriteOffset, SpriteScale;
         internal float SpriteAngle;
         internal bool HasSpriteTransform;
@@ -108,6 +152,7 @@ internal static class EnemySync
     }
 
     internal static bool HasAuthoritativeTargets => Active && Executor;
+    internal static bool IsRoomSender(string player) => Active && _roomReady && _authority == player;
     internal static bool IsRoomSyncActive => Active && _roomReady;
     internal static bool CanShareAudio =>
         Main.Multiplayer?.NetworkManager?.IsConnected == true && Main.Multiplayer.CurrentlyInLevel &&
@@ -170,7 +215,7 @@ internal static class EnemySync
         RoomLife.Clear();
         ConfirmedEnemies.Clear();
         EnemyDeathVisuals.ClearDeaths();
-        EnemyProjectileSync.Clear();
+        UniversalProjectileSync.Clear();
         ExpositoWurmSync.Clear();
         BurntFaceSync.ClearMotion();
         ThreeAnguishesSync.ClearMotion();
@@ -179,6 +224,12 @@ internal static class EnemySync
         _nextRefresh = 0f;
         _nextMotion = 0f;
         _nextEffectFrames = 0f;
+        BossPlayback.ResetRoomStream();
+        EnemyTimeline.Reset();
+        LastSent.Clear();
+#if COOP_DEBUG_TOOLS
+        _cadence = default;
+#endif
         _nextTargeting = 0f;
     }
 
@@ -186,7 +237,10 @@ internal static class EnemySync
     {
         WorldMovementSync.OnPeerEnteredRoom(playerName);
         if (HasAuthoritativeTargets)
+        {
+            LastSent.Clear();
             _nextRefresh = 0f;
+        }
     }
 
     internal static void ResetSessionState()
@@ -263,29 +317,44 @@ internal static class EnemySync
                 _nextTargeting = now + 0.1f;
                 EnemyTrapSync.SendFrames();
             }
+#if COOP_DEBUG_TOOLS
+            _cadence.MotionTicks++;
+#endif
             CaptureRoomEnemies(refreshTargets: refreshTargets);
-            EnemyProjectileSync.SendFrames();
+            UniversalProjectileSync.SendFrames();
             EnemyDeathVisuals.SendFrames();
         }
         else if (!Executor)
         {
             ApplyPendingMotions();
+            EnemyTimeline.Tick(now);
             EnemyDeathVisuals.CompleteExpired(HideReplicatedEnemy);
             foreach (var remote in RemotePositions)
                 if (remote.Key != null && remote.Key.gameObject.activeInHierarchy && !EnemyDeathVisuals.IsPresenting(remote.Key) &&
                     Replicas.TryGetValue(remote.Key, out var replica))
                     AdvanceReplica(replica);
-            EnemyProjectileSync.UpdateGuest();
+#if COOP_DEBUG_TOOLS
+            long visualStart = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
+            UniversalProjectileSync.UpdateGuest();
+#if COOP_DEBUG_TOOLS
+            CoopVfxTiming.Playback.Add(visualStart);
+#endif
         }
 
-        if (Executor && Time.unscaledTime >= _nextEffectFrames)
+        if (Executor && EffectSampleDue(now, ref _nextEffectFrames))
         {
-            _nextEffectFrames = Time.unscaledTime + 1f / 30f;
-            EnemyProjectileSync.SendNativeEffectFrames();
+            UniversalProjectileSync.SendNativeEffectFrames();
+#if COOP_DEBUG_TOOLS
+            _cadence.EffectTicks++;
+#endif
         }
+#if COOP_DEBUG_TOOLS
+        _cadence.Report(now);
+#endif
 
         if (Executor)
-            EnemyProjectileSync.SendImpactFrames();
+            UniversalProjectileSync.SendImpactFrames();
 
         if (Time.unscaledTime < _nextRefresh)
             return;
@@ -370,6 +439,7 @@ internal static class EnemySync
                 previous.gameObject.SetActive(false);
             }
             EnemyDeathVisuals.EndReplica(previous);
+            LastSent.Remove(key);
             Keys.Remove(previous);
             HiddenEnemies.Remove(previous);
             GuestLife.Remove(previous);
@@ -470,7 +540,7 @@ internal static class EnemySync
             {
                 var point = enemy.transform.position;
                 PlayerAudioSyncManager.PlayEnemySpatialKey(__1, point, eventPath: true);
-                EnemyProjectileSync.SendSound(__1, point);
+                UniversalProjectileSync.SendSound(__1, point);
             }
         }
         return false;
@@ -543,10 +613,20 @@ internal static class EnemySync
         var roomEvent = new RoomEvent(sender, parts, ++_receivedEventOrder);
         if (parts[1] == "motion")
         {
-            if (!Executor && sender == _authority && (parts.Length == 10 || parts.Length == 11 ||
-                    parts.Length == 13 || parts.Length == 14) &&
+            if (!Executor && sender == _authority && (parts.Length == 11 || parts.Length == 12 ||
+                    parts.Length == 14 || parts.Length == 15) &&
+                InteractableSoundSync.TryNumber(parts[10], out float stamp) && stamp >= 0f &&
+                (!PendingMotions.TryGetValue(parts[2], out var pending) ||
+                    !InteractableSoundSync.TryNumber(pending.Parts[10], out float previous) || stamp >= previous) &&
                 (PendingMotions.Count < 512 || PendingMotions.ContainsKey(parts[2])))
+            {
+#if COOP_DEBUG_TOOLS
+                _cadence.Received++;
+                if (PendingMotions.ContainsKey(parts[2]))
+                    _cadence.Replaced++;
+#endif
                 PendingMotions[parts[2]] = roomEvent;
+            }
             return;
         }
         if (!_roomReady)
@@ -556,6 +636,15 @@ internal static class EnemySync
             return;
         }
         ApplyRoomEvent(roomEvent);
+    }
+
+    internal static void ReceiveProjectile(ProjectilePacket packet)
+    {
+        if (packet == null || !Active || packet.Room != Room || packet.Version != _roomVersion ||
+            packet.Sender.Length == 0 || (packet.FromObserver ? !IsEncounterExecutor || packet.Sender == _authority :
+                IsEncounterExecutor || packet.Sender != _authority)) return;
+        UniversalProjectileSync.ReceivePacket(packet, ++_receivedEventOrder,
+            !_roomReady || Core.LevelManager.InsideChangeLevel);
     }
 
     private static void AcceptRoomAuthority(string sender, int version, bool reset)
@@ -574,9 +663,10 @@ internal static class EnemySync
             return;
 
         if (reset && Executor)
-            EnemyProjectileSync.ResetNativeEffects();
+            UniversalProjectileSync.ResetNativeEffects();
         Enabled = true;
         _roomVersion = version;
+        if (_authority != sender) BossReadiness.ClearSpecial();
         _authority = sender;
         _roomReady = false;
         _snapshotReceived = false;
@@ -588,7 +678,7 @@ internal static class EnemySync
             ClearReplicaMotion(replica);
         EnemyTargeting.Clear();
         EnemyDeathVisuals.ClearDeaths();
-        EnemyProjectileSync.Clear();
+        UniversalProjectileSync.Clear();
         ExpositoWurmSync.Clear();
         BurntFaceSync.ClearMotion();
         ThreeAnguishesSync.ClearMotion();
@@ -596,6 +686,12 @@ internal static class EnemySync
         _nextRefresh = 0f;
         _nextMotion = 0f;
         _nextEffectFrames = 0f;
+        BossPlayback.ResetRoomStream();
+        EnemyTimeline.Reset();
+        LastSent.Clear();
+#if COOP_DEBUG_TOOLS
+        _cadence = default;
+#endif
         _nextTargeting = 0f;
     }
 
@@ -669,6 +765,7 @@ internal static class EnemySync
                     PauseGuestEnemy(enemy);
         }
         PendingRoomEvents.Clear();
+        UniversalProjectileSync.ResumeFlights();
         ModLog.Info($"[CoopEnemy] scene={Room} roomVersion={_roomVersion} executor={_authority}");
     }
 
@@ -794,7 +891,7 @@ internal static class EnemySync
     private static void ApplyAudioEvent(string sender, string[] parts)
     {
         if (parts[1] == "shot-sound")
-            EnemyProjectileSync.ReceiveSound(sender, parts);
+            UniversalProjectileSync.ReceiveSound(sender, parts);
         else
             EnemyLoopAudioSync.Receive(sender, parts);
     }
@@ -805,11 +902,6 @@ internal static class EnemySync
         string[] parts = message.Parts;
         switch (parts[1])
         {
-            case "shot-claim":
-                if (Executor && sender != _authority && Protocol.TryReadProjectileContact(parts, 2, out int sample,
-                    out float contactX, out float contactY))
-                    EnemyProjectileSync.ReceiveClaim(sender, parts[2], sample, new Vector2(contactX, contactY));
-                return;
             case WorldEvent.RequestMessage:
                 if (Executor && sender != _authority)
                     WorldEventSync.Request(sender, parts);
@@ -870,14 +962,14 @@ internal static class EnemySync
             {
                 bool fastParticles = parts.Length > 2 && parts[2] == "fast";
                 int start = fastParticles ? 3 : 2;
-                PenitentParticleSync.Receive(player, PenitentParticleSync.Prefix +
-                    (fastParticles ? "fast/" : string.Empty) +
-                    string.Join("/", parts, start, parts.Length - start));
+                if (parts.Length <= start + 1 ||
+                    !InteractableSoundSync.TryNumber(parts[parts.Length - 1], out float stamp) || stamp < 0f)
+                    return;
+                if (_roomReady) EnemyTimeline.Observe(stamp);
+                PenitentParticleSync.ReceiveRoom(player, parts, fastParticles, _roomReady ? stamp : (float?)null);
             }
             return;
         }
-        if (!Executor && _authority == sender && EnemyProjectileSync.Receive(sender, parts, message.Order))
-            return;
         if (!Executor && _authority == sender && parts[1] == Protocol.ExpositoPoseMessage)
         {
             ExpositoWurmSync.Receive(parts);
@@ -1020,13 +1112,39 @@ internal static class EnemySync
             enemy.GetComponentInChildren<DamageEffect.DamageEffectScript>()?.Blink(0.15f, 0.05f);
     }
 
+    private static readonly Dictionary<string, SentPose> LastSent = new();
+    private struct SentPose
+    {
+        internal Vector3 Position, Velocity;
+        internal float Time, Angle, Phase, Rate;
+        internal int State, Clip;
+        internal Sprite Sprite;
+        internal bool FlipX, FlipY, Visible;
+        internal string Transform;
+
+        internal bool Redundant(SentPose last)
+        {
+            float dt = Time - last.Time;
+            if (dt <= 0f || dt >= 0.049f || State != last.State || Clip != last.Clip ||
+                Rate != last.Rate || Sprite != last.Sprite || Visible != last.Visible ||
+                FlipX != last.FlipX || FlipY != last.FlipY || Transform != last.Transform ||
+                Mathf.Abs(Mathf.DeltaAngle(Angle, last.Angle)) > 0.01f ||
+                Phase < last.Phase || (Clip != 0 && Mathf.Abs(Phase - last.Phase - Rate * dt) > 0.01f))
+                return false;
+            // Always send accelerations, stops and turns. At most one frame
+            // between corrections while moving, two when completely still.
+            if (Position == last.Position && last.Velocity == Vector3.zero) return true;
+            if (dt >= 0.032f || last.Velocity.sqrMagnitude < 0.001f) return false;
+            return (Position - last.Position - last.Velocity * dt).sqrMagnitude < 0.000004f;
+        }
+    }
+
     private static void SendMotion(string key, Enemy enemy, string scene)
     {
         var root = enemy.transform;
         Vector3 position = root.position;
         Vector3 rotation = root.eulerAngles;
         var renderer = enemy.SpriteRenderer;
-        string sprite = renderer != null && renderer.enabled ? EnemyDeathVisuals.EncodeSprite(renderer.sprite) : string.Empty;
         string spriteTransform = string.Empty;
         if (renderer != null && renderer.transform != root)
         {
@@ -1038,8 +1156,8 @@ internal static class EnemySync
                 offset.x, offset.y, offset.z, Mathf.DeltaAngle(rotation.z, visual.eulerAngles.z),
                 scale.x, scale.y, scale.z);
         }
-        int stateHash = 0;
-        float normalizedTime = 0f, animatorSpeed = 0f;
+        int stateHash = 0, clipKey = 0;
+        float normalizedTime = 0f, rate = 0f;
         var animator = enemy.Animator;
         if (animator != null && animator.isActiveAndEnabled && animator.runtimeAnimatorController != null &&
             animator.layerCount > 0)
@@ -1050,24 +1168,53 @@ internal static class EnemySync
             {
                 stateHash = state.fullPathHash;
                 normalizedTime = state.normalizedTime;
-                animatorSpeed = animator.speed;
+                if (renderer != null && renderer.transform == animator.transform && renderer.enabled)
+                    clipKey = EnemySpritePlayback.Capture(animator, state, out rate);
             }
         }
+        var sample = new SentPose
+        {
+            Time = Time.unscaledTime, Position = position, Angle = rotation.z, Transform = spriteTransform,
+            State = stateHash, Phase = normalizedTime, Rate = rate, Clip = clipKey,
+            Visible = renderer != null && renderer.enabled, Sprite = renderer != null ? renderer.sprite : null,
+            FlipX = renderer != null && renderer.flipX, FlipY = renderer != null && renderer.flipY
+        };
+        if (scene == null && LastSent.TryGetValue(key, out var last))
+        {
+            if (sample.Redundant(last))
+            {
+#if COOP_DEBUG_TOOLS
+                _cadence.Skipped++;
+#endif
+                return;
+            }
+            float elapsed = sample.Time - last.Time;
+            if (elapsed > 0.001f && elapsed < 0.1f)
+                sample.Velocity = (position - last.Position) / elapsed;
+        }
+        string sprite = sample.Visible ? EnemyDeathVisuals.EncodeSprite(sample.Sprite) : string.Empty;
         string payload = "motion/" + key + "/" + string.Format(CultureInfo.InvariantCulture,
             "{0:0.###}/{1:0.###}/{2:0.###}/{3:0.##}/{4}/{5}/", position.x, position.y, position.z, rotation.z,
             renderer != null && renderer.flipX ? 1 : 0, renderer != null && renderer.flipY ? 1 : 0);
         string animatorPose = stateHash != 0
-            ? string.Format(CultureInfo.InvariantCulture, "/{0}/{1:R}/{2:R}", stateHash, normalizedTime, animatorSpeed)
+            ? string.Format(CultureInfo.InvariantCulture, "/{0}/{1:R}/{2:R},{3}", stateHash, normalizedTime, rate, clipKey)
             : string.Empty;
         string prefix = EventPrefix + (scene ?? Room) + "/" + _roomVersion.ToString(CultureInfo.InvariantCulture) + "/" + payload;
-        int remaining = byte.MaxValue - System.Text.Encoding.UTF8.GetByteCount(prefix);
+        string stamp = "/" + Time.unscaledTime.ToString("R", CultureInfo.InvariantCulture);
+        int remaining = byte.MaxValue - System.Text.Encoding.UTF8.GetByteCount(prefix) - stamp.Length;
         if (sprite.Length > remaining)
             sprite = "*";
         if (sprite.Length + spriteTransform.Length > remaining)
             spriteTransform = string.Empty;
         if (sprite.Length + spriteTransform.Length + animatorPose.Length > remaining)
             animatorPose = string.Empty;
-        SendRoomEvent(payload + sprite + animatorPose + spriteTransform, scene);
+        if (TrySendRoomEvent(payload + sprite + stamp + animatorPose + spriteTransform, scene))
+        {
+            LastSent[key] = sample;
+#if COOP_DEBUG_TOOLS
+            _cadence.Sent++;
+#endif
+        }
     }
 
     private static void ApplyPendingMotions()
@@ -1102,13 +1249,25 @@ internal static class EnemySync
         ConfirmedEnemies.Add(parts[2]);
         PauseGuestEnemy(enemy);
 
+        var replica = Replicas[enemy];
+        // Cached room seeds may belong to the previous executor's time domain.
+        if (!InteractableSoundSync.TryNumber(parts[10], out float stamp) ||
+            (_roomReady && stamp <= replica.LastStamp))
+            return;
+        if (_roomReady)
+        {
+            if (replica.LastStamp < 0f)
+                replica.MotionSmoother.Stop();
+            replica.LastStamp = stamp;
+            EnemyTimeline.Observe(stamp);
+        }
         Vector3 point = new Vector3(x, y, z);
         RemotePositions[enemy] = point;
         Quaternion rotation = Quaternion.Euler(0f, 0f, angle);
-        var replica = Replicas[enemy];
         bool started = replica.MotionSmoother.SetSnapshotTarget(point, rotation, enemy.transform.localScale,
             localPosition: false, sampleInterval: SnapshotInterval,
-            interpolationDelay: RemoteTransformSmoother.MaxInterpolationDelay, snapDistance: 6f, extrapolate: false);
+            interpolationDelay: EnemyTimeline.Delay, snapDistance: 6f, receivedAt: stamp,
+            extrapolate: false, sourceTime: true);
 
         var pose = new VisualSnapshot
         {
@@ -1118,17 +1277,23 @@ internal static class EnemySync
             FlipX = parts[7] == "1",
             FlipY = parts[8] == "1"
         };
-        if (parts.Length >= 13 &&
-            (!int.TryParse(parts[10], NumberStyles.Integer, CultureInfo.InvariantCulture, out pose.StateHash) ||
-             !InteractableSoundSync.TryNumber(parts[11], out pose.Phase)))
+        if (parts.Length >= 14 &&
+            (!int.TryParse(parts[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out pose.StateHash) ||
+             !InteractableSoundSync.TryNumber(parts[12], out pose.Phase)))
             pose.StateHash = 0;
-        if (parts.Length == 11 || parts.Length == 14)
+        if (parts.Length >= 14 && pose.StateHash != 0)
+        {
+            string[] clip = parts[13].Split(',');
+            if (clip.Length == 2 && InteractableSoundSync.TryNumber(clip[0], out pose.Rate))
+                int.TryParse(clip[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out pose.ClipKey);
+        }
+        if (parts.Length == 12 || parts.Length == 15)
             ReadSpriteTransform(parts[parts.Length - 1], ref pose);
         if (started)
         {
             replica.Visuals.Clear();
             ApplyReplicaPose(replica, pose);
-            replica.MotionSmoother.Advance();
+            replica.MotionSmoother.AdvanceTo(stamp);
         }
         replica.Visuals.Enqueue(pose);
         if (replica.Visuals.Count > 12)
@@ -1158,13 +1323,22 @@ internal static class EnemySync
         var smoother = replica.MotionSmoother;
         if (smoother == null)
             return;
-        float renderTime = smoother.RenderTime;
+        if (replica.LastStamp < 0f)
+            return;
+        float renderTime = EnemyTimeline.RenderTime;
+#if COOP_DEBUG_TOOLS
+        _cadence.Samples++;
+        if (renderTime > smoother.LatestSampleTime)
+            _cadence.Starved++;
+#endif
         VisualSnapshot? current = null;
         while (replica.Visuals.Count != 0 && replica.Visuals.Peek().Time <= renderTime)
             current = replica.Visuals.Dequeue();
         if (current.HasValue)
             ApplyReplicaPose(replica, current.Value);
         smoother.AdvanceTo(renderTime);
+        if (replica.UsesReceivedSprite)
+            replica.Clip.Render(replica.Renderer, renderTime);
     }
 
     private static void ClearReplicaMotion(Replica replica)
@@ -1174,6 +1348,8 @@ internal static class EnemySync
         replica.Visuals.Clear();
         replica.UsesReceivedSprite = false;
         replica.PresentedOrder = 0;
+        replica.LastStamp = -1f;
+        replica.Clip.Stop();
     }
 
     private static void ApplyReplicaPose(Replica replica, VisualSnapshot pose)
@@ -1187,6 +1363,10 @@ internal static class EnemySync
             ? EnemyDeathVisuals.ResolveSprite(pose.Sprite) : null;
         // The rendered frame and displacement already came from the same executor sample.
         replica.UsesReceivedSprite = sprite != null;
+        bool native = replica.Clip.Anchor(sprite, pose.ClipKey, pose.Phase, pose.Rate, pose.Time);
+#if COOP_DEBUG_TOOLS
+        if (native) _cadence.NativePoses++;
+#endif
         if (!replica.UsesReceivedSprite && (renderer == null || pose.Sprite.Length != 0) && pose.StateHash != 0)
             ApplyAnimatorSnapshot(replica, pose.StateHash, pose.Phase);
         if (replica.Animator != null)
@@ -1342,7 +1522,7 @@ internal static class EnemySync
         if (ApplyAnimatorSnapshot(replica, stateHash, normalizedTime))
         {
             replica.PresentedOrder = order;
-            replica.MotionSmoother?.Advance();
+            replica.MotionSmoother?.AdvanceTo(EnemyTimeline.RenderTime);
         }
     }
 
@@ -1426,7 +1606,7 @@ internal static class EnemySync
     internal static bool ShouldIgnoreLocalHit(Hit hit) =>
         Active && !Executor && !_applyingPlayerHit && hit.AttackingEntity != null &&
         IsMirroredEnemy((Entity)hit.AttackingEntity.GetComponentInParent<Enemy>() ??
-            EnemyProjectileSync.GetHitOwner(hit.AttackingEntity));
+            UniversalProjectileSync.GetHitOwner(hit.AttackingEntity));
 
     private static string RoomDamageId(string key) =>
         DamageIdPrefix + _roomVersion.ToString(CultureInfo.InvariantCulture) + ":" + key;

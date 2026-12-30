@@ -72,7 +72,16 @@ internal static partial class ThreeAnguishesSync
     private static byte _phase;
     private static byte _arenaFlags;
     private static float _scrollHeight;
-    private static float _receivedAt;
+    private static byte _nextPhase, _nextFlags;
+    private static float _nextHeight;
+
+    private static void CommitArena()
+    {
+        _phase = _nextPhase;
+        _arenaFlags = _nextFlags;
+        _scrollHeight = _nextHeight;
+    }
+    private static readonly BossPlayback.PoseTrack Timeline = new();
     private static float _nextPose;
     private static int _nextSummon;
     private static bool _pendingTraps;
@@ -109,7 +118,7 @@ internal static partial class ThreeAnguishesSync
             return owner;
         var weapon = source.GetComponentInParent<Weapon>();
         return MasterOf(weapon != null ? weapon.WeaponOwner : null) ??
-            MasterOf(EnemyProjectileSync.CurrentOwner ?? EnemyProjectileSync.GetHitOwner(source));
+            MasterOf(UniversalProjectileSync.CurrentOwner ?? UniversalProjectileSync.GetHitOwner(source));
     }
 
     private static TresAngustiasMaster MasterOf(Entity entity) =>
@@ -170,16 +179,19 @@ internal static partial class ThreeAnguishesSync
         if (_introFinished != master.Behaviour)
             return;
 
+        if (IsReceiver)
+            while (Timeline.TryTake(out var bytes)) ReadPose(bytes);
         float now = Time.unscaledTime;
         if (IsAuthority(master))
             SendAreaVisuals(master);
         if (IsAuthority(master) && now >= _nextPose)
         {
-            _nextPose = now + Interval;
+            _nextPose = BossPlayback.NextCapture(_nextPose, now, Interval);
             SendPose(master);
         }
         else if (IsReceiver && _receivedPose)
         {
+            if (Timeline.Progress >= 1f) CommitArena();
             master.Behaviour.currentMasterAnguishState = (MASTER_ANGUISH_STATES)_phase;
             master.Invencible = (_arenaFlags & 2) != 0;
             if (master.DamageArea?.DamageAreaCollider is Collider2D collider && collider != null)
@@ -190,7 +202,7 @@ internal static partial class ThreeAnguishesSync
             if (hasMasterVisibility && master.SpriteRenderer != null)
                 master.SpriteRenderer.enabled = masterVisible;
             bool showTrio = hasMasterVisibility ? !masterVisible : _phase == (byte)MASTER_ANGUISH_STATES.DIVIDED;
-            float progress = Mathf.Clamp01((now - _receivedAt) / Interval);
+            float progress = Timeline.Progress;
             for (int i = 0; i < Parts.Length; i++)
                 ApplyPose(Parts[i], _previous[i], _latest[i], progress, showTrio, hasMasterVisibility);
             while (PendingAttackVisuals.Count != 0)
@@ -255,8 +267,7 @@ internal static partial class ThreeAnguishesSync
                 MasterVisibilityKnown | (IsVisible(master.SpriteRenderer) ? MasterVisible : 0)));
             foreach (var part in Parts)
                 WritePose(writer, part);
-            EnemySync.TrySendRoomEvent(Protocol.ThreeAnguishesPoseMessage + "/body/" +
-                Convert.ToBase64String(bytes.ToArray()).Replace('/', '_'));
+            BossPlayback.SendPacked(Protocol.ThreeAnguishesPoseMessage + "/body/", bytes.ToArray());
         }
     }
 
@@ -290,16 +301,18 @@ internal static partial class ThreeAnguishesSync
     {
         if (part?.Transform == null)
             return;
+        Pose visiblePose = progress >= 1f ? next : previous;
+        if ((previous.Position - next.Position).sqrMagnitude > 25f && progress < 1f) progress = 0f;
         if (hasMasterVisibility && part.Weapon != null)
         {
-            bool active = (next.Flags & WeaponActive) != 0;
+            bool active = (visiblePose.Flags & WeaponActive) != 0;
             if (part.Weapon.gameObject.activeSelf != active)
                 part.Weapon.gameObject.SetActive(active);
         }
 
         var animator = part.Animator;
         if (animator != null && animator.isActiveAndEnabled && animator.runtimeAnimatorController != null &&
-            animator.layerCount > 0 && next.Animation != 0 && animator.HasState(0, next.Animation))
+            animator.layerCount > 0 && visiblePose.Animation != 0 && animator.HasState(0, visiblePose.Animation))
         {
             if (!part.Animated)
             {
@@ -309,25 +322,24 @@ internal static partial class ThreeAnguishesSync
                 animator.fireEvents = false;
                 animator.applyRootMotion = false;
             }
-            float phase = previous.Animation == next.Animation
-                ? Mathf.Lerp(previous.Phase, next.Phase, progress) : next.Phase;
-            animator.Play(next.Animation, 0, phase);
-            animator.Update(0f);
+            float phase = previous.Animation == next.Animation && next.Phase >= previous.Phase
+                ? Mathf.Lerp(previous.Phase, next.Phase, progress) : visiblePose.Phase;
+            BossPlayback.ApplyReplicaPhase(animator, visiblePose.Animation, phase);
         }
         var position = Vector2.Lerp(previous.Position, next.Position, progress);
         part.Transform.SetPositionAndRotation(new Vector3(position.x, position.y, part.Transform.position.z),
             Quaternion.Euler(0f, 0f, Mathf.LerpAngle(previous.Angle, next.Angle, progress)));
-        bool visible = showTrio && (next.Flags & 1) != 0;
+        bool visible = showTrio && (visiblePose.Flags & 1) != 0;
         if (part.Sprite != null)
         {
             part.Sprite.enabled = visible;
-            part.Sprite.flipX = (next.Flags & 2) != 0;
-            part.Sprite.flipY = (next.Flags & 4) != 0;
+            part.Sprite.flipX = (visiblePose.Flags & 2) != 0;
+            part.Sprite.flipY = (visiblePose.Flags & 4) != 0;
         }
         if (part.DamageCollider != null)
-            part.DamageCollider.enabled = showTrio && (next.Flags & 8) != 0;
+            part.DamageCollider.enabled = showTrio && (visiblePose.Flags & 8) != 0;
         if (part.Trail != null)
-            part.Trail.EnableGhostTrail = visible && (next.Flags & TrailEnabled) != 0;
+            part.Trail.EnableGhostTrail = visible && (visiblePose.Flags & TrailEnabled) != 0;
     }
 
     internal static void Receive(string[] parts)
@@ -336,8 +348,11 @@ internal static partial class ThreeAnguishesSync
             return;
         if (parts[1] == Protocol.ThreeAnguishesAttackMessage)
         {
-            if (Protocol.IsThreeAnguishesAttackVisual(parts, 1) && PendingAttackVisuals.Count < 32)
-                PendingAttackVisuals.Enqueue(parts);
+            if (Protocol.IsThreeAnguishesAttackVisual(parts, 1))
+                BossPlayback.ReceiveRoomEffect(parts, command =>
+                {
+                    if (InRoom && PendingAttackVisuals.Count < 32) PendingAttackVisuals.Enqueue(command);
+                });
             return;
         }
         if (parts[1] == Protocol.ThreeAnguishesSummonMessage)
@@ -353,12 +368,12 @@ internal static partial class ThreeAnguishesSync
         }
         if (parts.Length != 4 || parts[2] != "body")
             return;
-        byte[] bytes;
-        try { bytes = Convert.FromBase64String(parts[3].Replace('_', '/')); }
-        catch (FormatException) { return; }
-        if (bytes.Length != PoseBytes * PartCount + 6)
-            return;
-        using (var reader = new BinaryReader(new MemoryStream(bytes)))
+        Timeline.Offer(parts[3], PoseBytes * PartCount + 6);
+    }
+
+    private static void ReadPose(byte[] bytes)
+    {
+        using (var reader = new BinaryReader(new MemoryStream(bytes, 4, bytes.Length - 4)))
         {
             float height = reader.ReadSingle();
             byte phase = reader.ReadByte();
@@ -380,11 +395,12 @@ internal static partial class ThreeAnguishesSync
             _incoming = recycle;
             if (!_receivedPose)
                 Array.Copy(_latest, _previous, PartCount);
-            _scrollHeight = height;
-            _phase = phase;
-            _arenaFlags = flags;
+            if (_receivedPose) CommitArena();
+            _nextHeight = height;
+            _nextPhase = phase;
+            _nextFlags = flags;
+            if (!_receivedPose) CommitArena();
         }
-        _receivedAt = Time.unscaledTime;
         if (!_receivedPose)
             ModLog.Info("[CoopDiag][ThreeAnguishes] Received the trio and arena state");
         _receivedPose = true;
@@ -434,8 +450,8 @@ internal static partial class ThreeAnguishesSync
     {
         if (!IsAuthority(master) || effect == null)
             return;
-        EnemyProjectileSync.RetireNativeEffect(effect);
-        EnemyProjectileSync.ObserveNativeEffect(master, effect, prefab, fastParticles: true);
+        UniversalProjectileSync.RetireNativeEffect(effect);
+        UniversalProjectileSync.ObserveNativeEffect(master, effect, prefab, fastParticles: true, immediate: true);
     }
 
     [HarmonyPrefix, HarmonyPatch(typeof(BossInstantProjectileAttack), "DamageArea")]
@@ -472,7 +488,7 @@ internal static partial class ThreeAnguishesSync
         var shot = __instance.GetCurrentProjectile();
         if (shot == null)
             return;
-        EnemyProjectileSync.ObserveBossProjectile(_master, shot);
+        UniversalProjectileSync.ObserveBossProjectile(_master, shot);
         TrackEffect(_master, shot.gameObject, __instance.projectilePrefab);
     }
 
@@ -563,6 +579,7 @@ internal static partial class ThreeAnguishesSync
         RestoreAnimators();
         Array.Clear(Parts, 0, Parts.Length);
         _master = null;
+        Timeline.Clear();
         _receivedPose = false;
         _pendingTraps = false;
         _nextPose = 0f;

@@ -139,6 +139,8 @@ namespace Blasphemous.Multiplayer.Client.Players
             PlayerStatus player = FindConnectedPlayer(name);
             if (player != null)
             {
+                BossSync.BossReadiness.Forget(name);
+                UniversalProjectileSync.ForgetObserver(name);
                 connectedPlayers.Remove(player);
             }
         }
@@ -153,18 +155,20 @@ namespace Blasphemous.Multiplayer.Client.Players
         #region Active players
 
         // Finds a specified player in the scene
-        public OtherPlayerScript FindActivePlayer(string name)
+        public OtherPlayerScript FindActivePlayer(string name) => FindActivePlayer(name, true);
+
+        internal OtherPlayerScript FindActivePlayer(string name, bool logMissing)
         {
             for (int i = activePlayers.Count - 1; i >= 0; i--)
             {
                 var player = activePlayers[i];
                 if (player == null)
                     activePlayers.RemoveAt(i);
-                else if (player.name == "_" + name)
+                else if (player.PlayerName == name)
                     return player;
             }
 
-            ModLog.Warn("Couldn't find active player: " + name);
+            if (logMissing) ModLog.Warn("Couldn't find active player: " + name);
             return null;
         }
 
@@ -369,6 +373,11 @@ namespace Blasphemous.Multiplayer.Client.Players
             PlayerStatus player = FindConnectedPlayer(playerName);
             if (player == null) return;
 
+            if (player.CurrentScene != scene || observing)
+            {
+                BossSync.BossReadiness.Forget(playerName);
+                UniversalProjectileSync.ForgetObserver(playerName);
+            }
             player.IsWatchingOtherRoom = observing;
             player.CurrentScene = scene;
             if (!observing && Core.LevelManager.currentLevel.LevelName == scene)
@@ -388,6 +397,8 @@ namespace Blasphemous.Multiplayer.Client.Players
 
             if (!player.IsWatchingOtherRoom && Core.LevelManager?.currentLevel?.LevelName == player.CurrentScene)
                 RemoveActivePlayer(playerName);
+            BossSync.BossReadiness.Forget(playerName);
+            UniversalProjectileSync.ForgetObserver(playerName);
             player.CurrentScene = string.Empty;
             player.IsWatchingOtherRoom = false;
 
@@ -399,6 +410,11 @@ namespace Blasphemous.Multiplayer.Client.Players
             PlayerStatus player = FindConnectedPlayer(playerName);
             if (player == null) return;
 
+            if (player.Team != team)
+            {
+                BossSync.BossReadiness.Forget(playerName);
+                UniversalProjectileSync.ForgetObserver(playerName);
+            }
             player.Team = team;
             if (Main.Multiplayer.CurrentlyInLevel)
                 Main.Multiplayer.RefreshPlayerColors();

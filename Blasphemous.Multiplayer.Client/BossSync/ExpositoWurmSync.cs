@@ -29,8 +29,8 @@ internal static class ExpositoWurmSync
         internal SpriteRenderer Sprite;
         internal Vector2 From, To;
         internal float FromAngle, ToAngle;
-        internal byte Visual;
-        internal float ReceivedAt;
+        internal byte PreviousVisual, Visual;
+        internal BossPlayback.PoseTrack Track;
         internal bool HasPose;
         internal bool WasEnabled, WasFlippedX, WasFlippedY;
         internal Vector3 OriginalScale;
@@ -38,7 +38,7 @@ internal static class ExpositoWurmSync
 
     private static readonly List<Part> Parts = new();
     private static readonly HashSet<Transform> Seen = new();
-    private static readonly Dictionary<int, byte[]> Pending = new();
+    private static readonly Dictionary<int, BossPlayback.PoseTrack> Pending = new();
     private static readonly AccessTools.FieldRef<BodyChainLink, SpriteRenderer> LinkSprite =
         AccessTools.FieldRefAccess<BodyChainLink, SpriteRenderer>("spr");
     private static WickerWurm _boss;
@@ -81,7 +81,7 @@ internal static class ExpositoWurmSync
             return wurm;
         if (entity is WickerWurmHeart heart)
             return heart.ownerWurm;
-        return (EnemyProjectileSync.CurrentOwner ?? EnemyProjectileSync.GetHitOwner(source)) as WickerWurm;
+        return (UniversalProjectileSync.CurrentOwner ?? UniversalProjectileSync.GetHitOwner(source)) as WickerWurm;
     }
 
     internal static void Update(WickerWurm boss)
@@ -113,7 +113,7 @@ internal static class ExpositoWurmSync
         {
             if (now >= _nextPose)
             {
-                _nextPose = now + Interval;
+                _nextPose = BossPlayback.NextCapture(_nextPose, now, Interval);
                 SendPose();
             }
             return;
@@ -121,27 +121,29 @@ internal static class ExpositoWurmSync
 
         bool firstPose = !_hasPose;
         foreach (var message in Pending)
-            ApplyPacket(message.Key, message.Value, now);
-        Pending.Clear();
+            while (message.Value.TryTake(out var bytes))
+                ApplyPacket(message.Key, bytes, message.Value);
         if (firstPose && _hasPose)
             ModLog.Info($"[CoopDiag][Exposito Wurm] applied host pose parts={Parts.Count}");
         foreach (var part in Parts)
         {
             if (!part.HasPose || part.Transform == null)
                 continue;
-            float progress = (now - part.ReceivedAt) / Interval;
+            float progress = part.Track.Progress;
+            byte visual = progress >= 1f ? part.Visual : part.PreviousVisual;
+            if ((part.From - part.To).sqrMagnitude > 25f && progress < 1f) progress = 0f;
             Vector2 position = Vector2.Lerp(part.From, part.To, progress);
             part.Transform.SetPositionAndRotation(new Vector3(position.x, position.y, part.Transform.position.z),
                 Quaternion.Euler(0f, 0f, Mathf.LerpAngle(part.FromAngle, part.ToAngle, progress)));
             Vector3 scale = part.OriginalScale;
-            scale.x = Mathf.Abs(scale.x) * ((part.Visual & 8) != 0 ? -1f : 1f);
-            scale.y = Mathf.Abs(scale.y) * ((part.Visual & 16) != 0 ? -1f : 1f);
+            scale.x = Mathf.Abs(scale.x) * ((visual & 8) != 0 ? -1f : 1f);
+            scale.y = Mathf.Abs(scale.y) * ((visual & 16) != 0 ? -1f : 1f);
             part.Transform.localScale = scale;
             if (part.Sprite != null)
             {
-                part.Sprite.flipX = (part.Visual & 1) != 0;
-                part.Sprite.flipY = (part.Visual & 2) != 0;
-                part.Sprite.enabled = (part.Visual & 4) != 0;
+                part.Sprite.flipX = (visual & 1) != 0;
+                part.Sprite.flipY = (visual & 2) != 0;
+                part.Sprite.enabled = (visual & 4) != 0;
             }
         }
     }
@@ -216,8 +218,7 @@ internal static class ExpositoWurmSync
                     }
                     writer.Write(visual);
                 }
-                EnemySync.TrySendRoomEvent(Protocol.ExpositoPoseMessage + "/" + index.ToString(CultureInfo.InvariantCulture) + "/" +
-                    Convert.ToBase64String(bytes.ToArray()).Replace('/', '_'));
+                BossPlayback.SendPacked(Protocol.ExpositoPoseMessage + "/" + index.ToString(CultureInfo.InvariantCulture) + "/", bytes.ToArray());
             }
         }
     }
@@ -228,19 +229,17 @@ internal static class ExpositoWurmSync
             !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out int index) ||
             index >= MaxParts || index % PartsPerMessage != 0)
             return;
-        byte[] bytes;
-        try { bytes = Convert.FromBase64String(parts[3].Replace('_', '/')); }
-        catch (FormatException) { return; }
-        if (bytes.Length > 0 && bytes.Length <= PartsPerMessage * PartBytes && bytes.Length % PartBytes == 0)
-            Pending[index] = bytes;
+        if (!Pending.TryGetValue(index, out var track))
+            Pending.Add(index, track = new BossPlayback.PoseTrack());
+        track.Offer(parts[3], PartBytes, PartsPerMessage);
     }
 
-    private static void ApplyPacket(int index, byte[] bytes, float now)
+    private static void ApplyPacket(int index, byte[] bytes, BossPlayback.PoseTrack track)
     {
-        int count = bytes.Length / PartBytes;
+        int count = (bytes.Length - 4) / PartBytes;
         if (index >= Parts.Count || count != Math.Min(PartsPerMessage, Parts.Count - index))
             return;
-        using (var reader = new BinaryReader(new MemoryStream(bytes)))
+        using (var reader = new BinaryReader(new MemoryStream(bytes, 4, bytes.Length - 4)))
         {
             for (int i = index; i < index + count; i++)
             {
@@ -261,13 +260,13 @@ internal static class ExpositoWurmSync
                         part.WasFlippedY = part.Sprite.flipY;
                     }
                 }
-                float progress = (now - part.ReceivedAt) / Interval;
-                part.From = part.HasPose ? Vector2.Lerp(part.From, part.To, progress) : position;
-                part.FromAngle = part.HasPose ? Mathf.LerpAngle(part.FromAngle, part.ToAngle, progress) : angle;
+                part.From = part.HasPose ? part.To : position;
+                part.FromAngle = part.HasPose ? part.ToAngle : angle;
                 part.To = position;
                 part.ToAngle = angle;
+                part.PreviousVisual = part.HasPose ? part.Visual : visual;
                 part.Visual = visual;
-                part.ReceivedAt = now;
+                part.Track = track;
                 part.HasPose = true;
                 _hasPose = true;
             }

@@ -205,7 +205,8 @@ public partial class Server
 
             switch (type)
             {
-                case NetworkType.Position:      ReceivePosition(e.ip, data); break;
+                case NetworkType.PositionSeed:
+                case NetworkType.Position:      ReceivePosition(e.ip, data, type); break;
                 case NetworkType.Animation:     ReceiveAnimation(e.ip, data); break;
                 case NetworkType.Direction:     ReceiveDirection(e.ip, data); break;
                 case NetworkType.EnterScene:    receivePlayerEnterScene(e.ip, data); break;
@@ -236,7 +237,8 @@ public partial class Server
                 case NetworkType.BossState:     receivePlayerBossMessage(e.ip, data, NetworkType.BossState); break;
                 case NetworkType.BossFightRequest: receivePlayerBossRequest(e.ip, data); break;
                 case NetworkType.BossFightDenied: receivePlayerBossMessageAllTeam(e.ip, data, NetworkType.BossFightDenied); break;
-                case NetworkType.BossProximityReady: receivePlayerBossRequest(e.ip, data, NetworkType.BossProximityReady); break;
+                case NetworkType.Projectile: RelayProjectile(e.ip, data); break;
+                case NetworkType.BossReadiness: RelayBossReadiness(e.ip, data); break;
                 case NetworkType.BossBlockStart: receivePlayerBossMessage(e.ip, data, NetworkType.BossBlockStart); break;
                 case NetworkType.BossPlayerDamage: receivePlayerBossPlayerDamage(e.ip, data); break;
                 case NetworkType.WorldReset: receivePlayerWorldReset(e.ip, data); break;
@@ -305,8 +307,11 @@ public partial class Server
         queue.Stop(true);
         lock (_messageLock)
         {
-            if (_outboundQueues.TryGetValue(queue.Ip, out ClientSendQueue current) && ReferenceEquals(current, queue))
-                _outboundQueues.Remove(queue.Ip);
+            // A failed write may close the socket without a disconnect callback.
+            // A late failure from a replaced queue must not evict its replacement.
+            if (!_outboundQueues.TryGetValue(queue.Ip, out ClientSendQueue current) || !ReferenceEquals(current, queue))
+                return;
+            RemoveDisconnectedClient(queue.Ip);
         }
     }
 
@@ -347,28 +352,32 @@ public partial class Server
         Logger.Info("Client disconnected at " + e.ip);
 
         lock (_messageLock)
-        {
-            _incomingFrames.Remove(e.ip);
-            if (_outboundQueues.TryGetValue(e.ip, out ClientSendQueue queue))
-            {
-                _outboundQueues.Remove(e.ip);
-                queue.Stop(false);
-            }
-            if (!connectedPlayers.TryGetValue(e.ip, out PlayerInfo player))
-                return;
+            RemoveDisconnectedClient(e.ip);
+    }
 
-            var team = Core.getTeamData(player.team);
-            team.ReleaseBreakableReservations(e.ip);
-            team.ReleaseElevatorTravels(e.ip);
-            ReleaseRooftop(player.team, e.ip);
-            ResolveElevatorCallPeer(team, e.ip, player.name);
-            if (_guiltFragments.Remove(e.ip))
-                RelayGuiltFragments(e.ip, player, new byte[] { 0, 0 });
-            sendPlayerConnection(e.ip, false);
-            connectedPlayers.Remove(e.ip);
-            RefreshEnemyRoom(player.team, player.sceneName);
-            Core.removeUnusedGameData(connectedPlayers);
+    // Called under _messageLock. Duplicate disconnects skip gameplay cleanup.
+    private void RemoveDisconnectedClient(string ip)
+    {
+        _incomingFrames.Remove(ip);
+        if (_outboundQueues.TryGetValue(ip, out ClientSendQueue queue))
+        {
+            _outboundQueues.Remove(ip);
+            queue.Stop(false);
         }
+        if (!connectedPlayers.TryGetValue(ip, out PlayerInfo player))
+            return;
+
+        var team = Core.getTeamData(player.team);
+        team.ReleaseBreakableReservations(ip);
+        team.ReleaseElevatorTravels(ip);
+        ReleaseRooftop(player.team, ip);
+        ResolveElevatorCallPeer(team, ip, player.name);
+        if (_guiltFragments.Remove(ip))
+            RelayGuiltFragments(ip, player, new byte[] { 0, 0 });
+        sendPlayerConnection(ip, false);
+        connectedPlayers.Remove(ip);
+        RefreshEnemyRoom(player.team, player.sceneName);
+        Core.removeUnusedGameData(connectedPlayers);
     }
 
     private PlayerInfo getCurrentPlayer(string ip)
@@ -477,7 +486,7 @@ public partial class Server
 
     // Position
 
-    private void SendPosition(string playerIp, byte? animation)
+    private void SendPosition(string playerIp, byte? animation, NetworkType type)
     {
         PlayerInfo current = getCurrentPlayer(playerIp);
         foreach (string ip in connectedPlayers.Keys)
@@ -485,12 +494,12 @@ public partial class Server
             if (playerIp != ip && current.isInSameScene(connectedPlayers[ip]))
             {
                 // Send this player's updated position
-                Send(ip, GetPositionPacket(current, animation), NetworkType.Position);
+                Send(ip, GetPositionPacket(current, animation), type);
             }
         }
     }
 
-    private void ReceivePosition(string playerIp, byte[] data)
+    private void ReceivePosition(string playerIp, byte[] data, NetworkType type)
     {
         if (data.Length != 8 && (data.Length != 9 || data[8] >= 240))
             return;
@@ -507,7 +516,7 @@ public partial class Server
         if (animation.HasValue)
             current.animation = animation.Value;
 
-        SendPosition(playerIp, animation);
+        SendPosition(playerIp, animation, type);
     }
 
     private byte[] GetPositionPacket(PlayerInfo player, byte? animation = null)
@@ -600,7 +609,7 @@ public partial class Server
                     // If in same scene, also send position data to each one
                     if (!current.isWatchingOtherRoom)
                     {
-                        Send(ip, GetPositionPacket(current), NetworkType.Position);
+                        Send(ip, GetPositionPacket(current), NetworkType.PositionSeed);
                         Send(ip, GetAnimationPacket(current), NetworkType.Animation);
                         Send(ip, GetDirectionPacket(current), NetworkType.Direction);
                         SendPlayerVitals(ip, current);
@@ -608,7 +617,7 @@ public partial class Server
 
                     if (!connectedPlayers[ip].isWatchingOtherRoom)
                     {
-                        Send(playerIp, GetPositionPacket(connectedPlayers[ip]), NetworkType.Position);
+                        Send(playerIp, GetPositionPacket(connectedPlayers[ip]), NetworkType.PositionSeed);
                         Send(playerIp, GetAnimationPacket(connectedPlayers[ip]), NetworkType.Animation);
                         Send(playerIp, GetDirectionPacket(connectedPlayers[ip]), NetworkType.Direction);
                         SendPlayerVitals(playerIp, connectedPlayers[ip]);
@@ -1169,7 +1178,7 @@ public partial class Server
                     Send(playerIp, getScenePacket(connectedPlayers[ip]), NetworkType.EnterScene);
                     if (current.isInSameScene(connectedPlayers[ip]))
                     {
-                        Send(playerIp, GetPositionPacket(connectedPlayers[ip]), NetworkType.Position);
+                        Send(playerIp, GetPositionPacket(connectedPlayers[ip]), NetworkType.PositionSeed);
                         Send(playerIp, GetAnimationPacket(connectedPlayers[ip]), NetworkType.Animation);
                         Send(playerIp, GetDirectionPacket(connectedPlayers[ip]), NetworkType.Direction);
                     }
@@ -1555,6 +1564,7 @@ public partial class Server
         if (changed || reset)
         {
             room.Executor = executor;
+            room.Shots.Clear();
             room.Version = ++_enemyRoomVersion;
             if (reset)
                 ResetEnemyRoom(room);
@@ -1583,6 +1593,7 @@ public partial class Server
         room.Life.Clear();
         room.Motion.Clear();
         room.Effects.Clear();
+        room.Shots.Clear();
         room.EncounterWait = null;
         room.ConfessorWaveSide = 0;
         foreach (string id in new List<string>(room.WorldEvents.Keys))
@@ -1612,6 +1623,9 @@ public partial class Server
             SendEnemyRoomMessage(playerIp, name, scene, room.Version, state);
         foreach (string state in room.Effects.Values)
             SendEnemyRoomMessage(playerIp, name, scene, room.Version, state);
+        if (room.Executor != playerIp)
+            foreach (var shot in room.Shots.Values)
+                Send(playerIp, shot.Encode(), NetworkType.Projectile);
         SendEnemyRoomMessage(playerIp, name, scene, room.Version, "ready");
     }
 
@@ -1701,6 +1715,47 @@ public partial class Server
         }
     }
 
+    private void RelayProjectile(string ip, byte[] data)
+    {
+        var p = ProjectilePacket.Decode(data);
+        if (p == null || p.Sender.Length != 0 || p.Kind == ShotKind.Seed ||
+            !connectedPlayers.TryGetValue(ip, out var player) || player.sceneName != p.Room || player.isWatchingOtherRoom)
+            return;
+        var team = Core.getTeamData(player.team);
+        if (!team.EnemySyncEnabled || !team.EnemyRooms.TryGetValue(p.Room, out var room) ||
+            room.Version != p.Version || room.Executor == null || !connectedPlayers.ContainsKey(room.Executor) ||
+            p.FromObserver == (room.Executor == ip)) return;
+        p.Sender = player.name;
+        if (p.FromObserver)
+        {
+            Send(room.Executor, p.Encode(), NetworkType.Projectile);
+            return;
+        }
+        if (p.Pose || p.Terminal)
+        {
+            if (room.Shots.TryGetValue(p.Id, out var prior))
+            {
+                if (prior.Sequence >= p.Sequence) return;
+            }
+            else if (p.Kind != ShotKind.Begin || room.Shots.Count >= 1024) return;
+        }
+        byte[] wire = p.Encode();
+        if (wire == null) return;
+        if (p.Pose)
+        {
+            // A late observer resumes this pose. Do not replay the attacker's animation.
+            p.Kind = ShotKind.Seed;
+            room.Shots[p.Id] = p;
+        }
+        else if (p.Terminal) room.Shots.Remove(p.Id);
+        foreach (var peer in connectedPlayers)
+        {
+            if (peer.Key == ip || peer.Value.team != player.team || peer.Value.sceneName != p.Room ||
+                (p.Kind == ShotKind.Echo && peer.Value.name != p.Extra)) continue;
+            Send(peer.Key, wire, NetworkType.Projectile);
+        }
+    }
+
     private void ReceiveEnemyRoomMessage(string playerIp, PlayerInfo player, string message)
     {
         string prefix = Protocol.CommonEnemyAudioPrefix + player.sceneName + "/";
@@ -1766,14 +1821,6 @@ public partial class Server
         {
             if (!player.isWatchingOtherRoom && fields.Length == 2 && room.Executor != playerIp &&
                 WorldEvent.Find(player.sceneName, fields[1]) != null && !room.WorldEvents.ContainsKey(fields[1]))
-                SendEnemyRoomMessage(room.Executor, player.name, player.sceneName, version, payload);
-            return;
-        }
-
-        if (fields[0] == "shot-claim")
-        {
-            if (!player.isWatchingOtherRoom && room.Executor != playerIp &&
-                Protocol.TryReadProjectileContact(fields, 1, out _, out _, out _))
                 SendEnemyRoomMessage(room.Executor, player.name, player.sceneName, version, payload);
             return;
         }
@@ -1890,49 +1937,6 @@ public partial class Server
                     !Protocol.IsThreeAnguishesAttackVisual(fields, 0))
                     return;
                 break;
-            case "shot-spawn":
-                if (fields.Length != 13 && fields.Length != 14 && fields.Length != 17 && fields.Length != 18)
-                    return;
-                // Late joins need the current collider with the visual, without replaying the launch pose.
-                string frame = "shot-frame/" + string.Join("/", fields, 1, 12);
-                if (fields.Length == 14 || fields.Length == 18)
-                    frame += "/" + fields[fields.Length - 1];
-                RememberEnemyRoomMessage(room.Effects, fields[1], frame);
-                break;
-            case "shot-frame":
-                if (fields.Length != 13 && fields.Length != 14)
-                    return;
-                RememberEnemyRoomMessage(room.Effects, fields[1], payload);
-                break;
-            case Protocol.ProjectileAppearanceMessage:
-                if (fields.Length != 4 || fields[3].Length != 8 || !room.Effects.ContainsKey(fields[1]))
-                    return;
-                RememberEnemyRoomMessage(room.Effects, Protocol.ProjectileAppearanceMessage + "/" + fields[1], payload);
-                break;
-            case Protocol.ProjectileVisualMessage:
-                if (fields.Length != 3 || !room.Effects.ContainsKey(fields[1]) ||
-                    !Protocol.TryReadProjectileVisual(fields[2], out _))
-                    return;
-                RememberEnemyRoomMessage(room.Effects, Protocol.ProjectileVisualMessage + "/" + fields[1], payload);
-                break;
-            case "shot-trail":
-                if (player != sessionHost ||
-                    (player.sceneName != Protocol.SierpesRoom && player.sceneName != Protocol.SierpesBossRushRoom) ||
-                    (fields.Length != 17 && fields.Length != 18) || !room.Effects.ContainsKey(fields[1]))
-                    return;
-                break;
-            case "shot-end":
-                room.Effects.Remove(fields[1]);
-                room.Effects.Remove(Protocol.ProjectileAppearanceMessage + "/" + fields[1]);
-                room.Effects.Remove(Protocol.ProjectileVisualMessage + "/" + fields[1]);
-                break;
-            case "shot-hit":
-                if (fields.Length != 5)
-                    return;
-                room.Effects.Remove(fields[1]);
-                room.Effects.Remove(Protocol.ProjectileAppearanceMessage + "/" + fields[1]);
-                room.Effects.Remove(Protocol.ProjectileVisualMessage + "/" + fields[1]);
-                break;
             case "trap-state":
                 if (fields.Length != 8 || (fields[7] != "0" && fields[7] != "1"))
                     return;
@@ -1947,10 +1951,12 @@ public partial class Server
                 room.Effects.Remove("trap/" + fields[1]);
                 break;
             case "native-particle":
-                if (fields[1] == "end" && fields.Length == 3)
-                    room.Effects.Remove("particle/" + fields[2]);
-                else if (fields.Length == 16)
-                    RememberEnemyRoomMessage(room.Effects, "particle/" + fields[1], payload);
+                int particle = fields[1] == "fast" ? 2 : 1;
+                if (fields.Length == particle + 3 && fields[particle] == "end")
+                    room.Effects.Remove("particle/" + fields[particle + 1]);
+                else if (fields.Length == particle + 16)
+                    RememberEnemyRoomMessage(room.Effects, "particle/" + fields[particle], payload);
+                else return;
                 break;
         }
 
@@ -2185,23 +2191,39 @@ public partial class Server
             return;
         }
 
-        receivePlayerBossRequest(playerIp, data, NetworkType.BossFightRequest);
+        if (data.Length < 2) return;
+        foreach (var peer in connectedPlayers)
+        {
+            if (peer.Key == playerIp || peer.Value.team != current.team) continue;
+            var packet = addPlayerNameToData(current.name);
+            packet.AddRange(data);
+            Send(peer.Key, packet.ToArray(), NetworkType.BossFightRequest);
+        }
     }
 
-    private void receivePlayerBossRequest(string playerIp, byte[] data, NetworkType type)
+    private void RelayBossReadiness(string playerIp, byte[] data)
     {
-        PlayerInfo current = getCurrentPlayer(playerIp);
-        if (current == null || data.Length < 2)
+        var packet = BossReadyPacket.Decode(data);
+        var sender = getCurrentPlayer(playerIp);
+        if (packet == null || sender == null || sender.sceneName != packet.Room || sender.isWatchingOtherRoom)
             return;
-
-        foreach (string ip in connectedPlayers.Keys)
+        var coordinator = sessionHost;
+        if (packet.Boss == RoomEncounter.ReadinessId)
         {
-            if (playerIp != ip && current.team == connectedPlayers[ip].team)
-            {
-                List<byte> packet = addPlayerNameToData(current.name);
-                packet.AddRange(data);
-                Send(ip, packet.ToArray(), type);
-            }
+            if (packet.Stage != BossReadyStage.Entrance || RoomEncounter.Find(packet.Room) == RoomEncounterKind.None ||
+                !Core.getTeamData(sender.team).EnemyRooms.TryGetValue(packet.Room, out var room) ||
+                room.Executor == null || !connectedPlayers.TryGetValue(room.Executor, out coordinator)) return;
+        }
+        bool reply = packet.Kind == BossReadyKind.Ready;
+        if (reply ? sender.name != packet.Guest || sender == coordinator : coordinator != null && sender != coordinator)
+            return;
+        foreach (var peer in connectedPlayers)
+        {
+            var recipient = peer.Value;
+            if (peer.Key == playerIp || recipient.team != sender.team || recipient.sceneName != packet.Room ||
+                recipient.isWatchingOtherRoom || (reply ? coordinator != null && recipient != coordinator : recipient.name != packet.Guest))
+                continue;
+            Send(peer.Key, data, NetworkType.BossReadiness);
         }
     }
 
@@ -2434,7 +2456,9 @@ public partial class Server
 
     private void ReceivePing(string playerIp, byte[] data)
     {
+        if (data.Length != 6) return;
         float time = BitConverter.ToSingle(data, 0);
+        if (float.IsNaN(time) || float.IsInfinity(time) || time < 0f) return;
         ushort ping = BitConverter.ToUInt16(data, 4);
 
         PlayerInfo current = getCurrentPlayer(playerIp);

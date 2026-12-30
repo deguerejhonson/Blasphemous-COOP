@@ -63,6 +63,11 @@ namespace Blasphemous.Multiplayer.Client.Notifications
                 HideBossWaitNotification();
                 return;
             }
+            if (bossWaitText != null && bossWaitText.gameObject.activeSelf && bossWaitText.text == notification)
+            {
+                bossWaitTimeLeft = 1.5f;
+                return;
+            }
             ModLog.Info("Boss wait notification: " + notification);
             if (bossWaitText == null)
                 CreateBossWaitUI();
@@ -74,7 +79,7 @@ namespace Blasphemous.Multiplayer.Client.Notifications
             bossWaitText.color = notificationColor;
             ApplyPixelTextRelief(bossWaitText);
             bossWaitText.gameObject.SetActive(true);
-            bossWaitTimeLeft = float.PositiveInfinity;
+            bossWaitTimeLeft = 1.5f;
             UpdateBossWaitLayout();
         }
 
@@ -99,8 +104,7 @@ namespace Blasphemous.Multiplayer.Client.Notifications
         {
             if (bossWaitText != null && bossWaitText.gameObject.activeSelf)
             {
-                if (!float.IsPositiveInfinity(bossWaitTimeLeft))
-                    bossWaitTimeLeft -= Time.unscaledDeltaTime;
+                bossWaitTimeLeft -= Time.unscaledDeltaTime;
                 if (bossWaitTimeLeft <= 0)
                     bossWaitText.gameObject.SetActive(false);
                 else

@@ -17,11 +17,14 @@ namespace Blasphemous.Multiplayer.Client.Players
         private bool playerDead = false;
         private BoxCollider2D bossTargetCollider;
         internal Collider2D ProjectileTargetCollider => bossTargetCollider;
+        // The targeting collider is disabled before combat, but its last native shape is valid.
+        internal Bounds ArenaBody => new Bounds((Vector2)transform.position + nativeColliderCenter, nativeColliderSize);
         private Vector2 nativeColliderCenter = new(0f, 0.9f);
         private Vector2 nativeColliderSize = new(0.8f, 1.8f);
         private bool nativeColliderEnabled = true;
         private bool nativeColliderReceived;
         private bool bossTargetAllowed;
+        private bool taggedForSensors;
         private bool crouchAttackActive;
         private bool resumeCrouchAfterAttack;
         private readonly WorldPlayerName worldName = new();
@@ -104,9 +107,8 @@ namespace Blasphemous.Multiplayer.Client.Players
             CharacterAnim.runtimeAnimatorController = UnityReferences.PlayerAnimator;
             body.AddComponent<RemotePenitentAnimationEvents>().Player = this;
 
-            // A remote Penitent is normally only a visual sprite. The host needs
-            // a lightweight player-layer trigger so boss awareness and attacks
-            // can see this player without changing world collision.
+            // Native proximity sensors read the tag on the collider's own object.
+            // The separate presentation and sword must never impersonate a player.
             bossTargetCollider = gameObject.AddComponent<BoxCollider2D>();
             bossTargetCollider.isTrigger = true;
             bossTargetCollider.size = nativeColliderSize;
@@ -589,6 +591,14 @@ namespace Blasphemous.Multiplayer.Client.Players
             nativeColliderEnabled = active;
             nativeColliderReceived = true;
             RefreshTargetCollider();
+#if COOP_DEBUG_TOOLS
+            if (changed)
+            {
+                Bounds bounds = bossTargetCollider != null ? bossTargetCollider.bounds : default;
+                Vector2 displayed = VisualRoot != null ? (Vector2)VisualRoot.position : (Vector2)transform.position;
+                ModLog.Info($"[CoopDiag][Remote hitbox] player={PlayerName} update=native nativeEnabled={active} targetEnabled={bossTargetCollider != null && bossTargetCollider.enabled} center={center} size={size} authorityRoot={(Vector2)transform.position} targetBounds={bounds.center}/{bounds.size} displayed={displayed} presentationOffset={(Vector2)(displayed - (Vector2)transform.position)}");
+            }
+#endif
         }
 
         private void RefreshTargetCollider()
@@ -605,7 +615,15 @@ namespace Blasphemous.Multiplayer.Client.Players
             bool offsetChanged = bossTargetCollider.offset != offset;
             if (offsetChanged)
                 bossTargetCollider.offset = offset;
-            bool enabled = bossTargetAllowed && nativeColliderReceived && nativeColliderEnabled && !IsDead;
+            // CheckTrigger2D tests the tag on exit too. Keep it stable when death,
+            // invulnerability or an authority change disables the collider.
+            bool participates = Team == Main.Multiplayer.PlayerTeam;
+            if (participates != taggedForSensors)
+            {
+                gameObject.tag = participates ? RemotePenitentTag.Player : RemotePenitentTag.Inactive;
+                taggedForSensors = participates;
+            }
+            bool enabled = bossTargetAllowed && _receivedPosition && nativeColliderReceived && nativeColliderEnabled && !IsDead;
             if (bossTargetCollider.enabled != enabled)
                 bossTargetCollider.enabled = enabled;
         }
@@ -676,7 +694,7 @@ namespace Blasphemous.Multiplayer.Client.Players
 
         public void Damage(Hit hit)
         {
-            if (EnemyProjectileSync.TryRelayValidatedHit(this, hit))
+            if (UniversalProjectileSync.TryRelayValidatedHit(this, hit))
                 return;
 
             Entity attackerEntity = hit.AttackingEntity != null
@@ -701,7 +719,7 @@ namespace Blasphemous.Multiplayer.Client.Players
                 return;
             }
 
-            var projectileOwner = EnemyProjectileSync.CurrentOwner ?? EnemyProjectileSync.GetHitOwner(hit.AttackingEntity);
+            var projectileOwner = UniversalProjectileSync.CurrentOwner ?? UniversalProjectileSync.GetHitOwner(hit.AttackingEntity);
             if (EnemySync.IsAuthoritativeEnemy(projectileOwner))
             {
                 EnemySync.RelayPlayerHit(playerStatus.Name, projectileOwner, hit);

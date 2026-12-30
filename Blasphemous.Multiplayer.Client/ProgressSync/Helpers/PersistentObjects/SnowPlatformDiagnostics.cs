@@ -40,6 +40,17 @@ internal static class SnowPlatformDiagnostics
     private static void AfterSound(ElusivePlatform __instance, string __0)
     {
         Write(__instance, $"sound={__0}");
+#if COOP_DEBUG_TOOLS
+        if (EnemySync.CanShareAudio)
+        {
+            Camera camera = Camera.main;
+            Vector3 position = __instance.transform.position;
+            Vector3 viewport = camera != null ? camera.WorldToViewportPoint(position) : Vector3.zero;
+            ModLog.Info($"[CoopDiag][Platform audio] source=ElusivePlatform event={__0} " +
+                $"emitter=platform object={__instance.name} position={position.ToString("F3")} " +
+                $"viewport={viewport.ToString("F3")} universalSpatialRule={UsesUniversalAudio(__0)}");
+        }
+#endif
     }
 
     [HarmonyPrefix]

@@ -91,6 +91,12 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                  !EnemySync.IsAuthoritativeEnemy(__instance.ElderBrother)))
                 return true;
 
+            if (WardenJumpSync.TryTakeOff(__instance, out var aim))
+            {
+                __result = aim;
+                return false;
+            }
+
             GameObject target = __instance.ElderBrother.Target;
             if (target == null)
                 return true;

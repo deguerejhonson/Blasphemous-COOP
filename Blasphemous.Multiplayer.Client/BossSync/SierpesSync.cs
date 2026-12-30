@@ -41,13 +41,26 @@ internal static class SierpesSync
     private static Vector3 _tailBeamOrigin;
     private static Quaternion _tailBeamRotation;
     private static bool _replayingLightning;
+    private static string _lastBeam;
+    private static float _beamSentAt;
+    private static readonly Queue<BeamPoint> BeamPath = new();
+    private static int _incomingBeam, _activeBeam;
+    private static float _beamStamp;
+
+    private struct BeamPoint
+    {
+        internal int Id;
+        internal float Stamp;
+        internal Vector3 Position;
+        internal Quaternion Rotation;
+    }
 
     private static string CurrentRoom => Core.LevelManager?.currentLevel?.LevelName;
     private static bool InCoop => Main.Multiplayer?.NetworkManager.IsConnected == true && Main.Multiplayer.CurrentlyInLevel;
     private static bool IsHost => Main.Multiplayer.SteamSessionManager.IsHost;
     private static string MessagePrefix => Protocol.SierpesEffectPrefix + CurrentRoom + "/";
 
-    private static void Send(string payload) => Main.Multiplayer.NetworkManager.SendPlayerAudio(MessagePrefix + payload);
+    private static void Send(string payload) => BossPlayback.SendEffect(MessagePrefix + payload);
 
     // The sign bit marks the head and phase fields. Tail Orbs uses the option bit to mark a count in the seed's low byte.
     internal static int CaptureAttack(Snake boss, SnakeBehaviour.SNAKE_ATTACKS action, int seed, ref bool option)
@@ -151,6 +164,7 @@ internal static class SierpesSync
             if (!__state || !IsHost || __instance.beamLauncher == null)
                 return;
             _tailBeamActive = true;
+            _lastBeam = null;
             _nextBeamPose = Time.unscaledTime + 0.05f;
             Send("beam/warn/" + __1.ToString("R", CultureInfo.InvariantCulture) + "/" +
                 EncodeBeamPose(__instance.beamLauncher));
@@ -165,8 +179,12 @@ internal static class SierpesSync
             if (!_tailBeamActive || !InCoop || !IsHost || Time.unscaledTime < _nextBeamPose ||
                 FindBoss()?.Behaviour?.HomingLaserAttack != __instance || __instance.beamLauncher == null)
                 return;
-            _nextBeamPose = Time.unscaledTime + 0.05f;
-            Send("beam/pose/" + EncodeBeamPose(__instance.beamLauncher));
+            _nextBeamPose = BossPlayback.NextCapture(_nextBeamPose, Time.unscaledTime, 0.05f);
+            string pose = EncodeBeamPose(__instance.beamLauncher);
+            if (_lastBeam == pose && Time.unscaledTime - _beamSentAt < 0.145f) return;
+            _beamSentAt = Time.unscaledTime;
+            _lastBeam = pose;
+            Send("beam/pose/" + pose);
         }
     }
 
@@ -211,8 +229,32 @@ internal static class SierpesSync
     {
         private static void Prefix(TileableBeamLauncher __instance)
         {
-            if (_replicaTailBeam == __instance)
-                __instance.transform.SetPositionAndRotation(_tailBeamOrigin, _tailBeamRotation);
+            if (_replicaTailBeam != __instance) return;
+            float now = BossPlayback.TimeOnHost;
+            Vector3 position = _tailBeamOrigin;
+            Quaternion rotation = _tailBeamRotation;
+            while (BeamPath.Count != 0)
+            {
+                var next = BeamPath.Peek();
+                if (next.Id > _activeBeam) break;
+                if (next.Id < _activeBeam || next.Stamp <= _beamStamp)
+                {
+                    BeamPath.Dequeue();
+                    continue;
+                }
+                if (BossPlayback.Ready && next.Stamp > now)
+                {
+                    float t = Mathf.Clamp01((now - _beamStamp) / (next.Stamp - _beamStamp));
+                    position = Vector3.Lerp(position, next.Position, t);
+                    rotation = Quaternion.Slerp(rotation, next.Rotation, t);
+                    break;
+                }
+                BeamPath.Dequeue();
+                position = _tailBeamOrigin = next.Position;
+                rotation = _tailBeamRotation = next.Rotation;
+                _beamStamp = next.Stamp;
+            }
+            __instance.transform.SetPositionAndRotation(position, rotation);
         }
     }
 
@@ -453,7 +495,7 @@ internal static class SierpesSync
         {
             var boss = InCoop ? FindBoss() : null;
             if (boss != null && boss.Behaviour?.HomingProjectileAttack == __instance)
-                EnemyProjectileSync.ObserveBossProjectile(boss, __result);
+                UniversalProjectileSync.ObserveBossProjectile(boss, __result);
         }
     }
 
@@ -464,7 +506,7 @@ internal static class SierpesSync
         var projectile = generator.GetComponentInParent<HomingProjectile>();
         if (projectile == null)
             return false;
-        return EnemyProjectileSync.OwnerOf(projectile) is Snake boss &&
+        return UniversalProjectileSync.OwnerOf(projectile) is Snake boss &&
             (IsHost ? BossChoreographySync.IsAuthority(boss) : BossChoreographySync.IsReplica(boss));
     }
 
@@ -480,7 +522,7 @@ internal static class SierpesSync
             return;
         var projectile = generator.GetComponentInParent<HomingProjectile>();
         if (projectile != null)
-            EnemyProjectileSync.SendProjectileTrail(projectile, sprite, alpha, fade);
+            UniversalProjectileSync.SendProjectileTrail(projectile, sprite, alpha, fade);
     }
 
     private static EnemyDamageArea Tongue(Snake boss, int index) => index switch
@@ -602,7 +644,7 @@ internal static class SierpesSync
                 SwordImpactSync.PlayResolvedContact(__state.Position, __0);
             bool right = __state.TongueIndex >= 2;
             PlayTongueFlash(__state.Boss, right);
-            Send(right ? "hit/1" : "hit/0");
+            Main.Multiplayer.NetworkManager.SendPlayerAudio(MessagePrefix + (right ? "hit/1" : "hit/0"));
         }
 
         private static void Finalizer(HitState __state) => SwordImpactSync.AudioPoint = __state.PreviousAudioPoint;
@@ -655,16 +697,39 @@ internal static class SierpesSync
     {
         if (!InCoop || IsHost || !message.StartsWith(MessagePrefix, StringComparison.Ordinal))
             return;
-        var boss = FindBoss();
-        if (boss == null)
-            return;
+        bool timed = BossPlayback.TakeStamp(ref message, out float stamp);
         string[] fields = message.Substring(MessagePrefix.Length).Split('/');
+        bool beam = fields.Length >= 2 && fields[0] == "beam";
+        if (beam && fields[1] == "warn") _incomingBeam++;
+        int id = _incomingBeam;
+        if (timed && beam && fields[1] == "pose" && fields.Length == 6 &&
+            TryPosition(fields, 2, out var origin) && InteractableSoundSync.TryNumber(fields[5], out float angle))
+        {
+            if (BeamPath.Count == 8) BeamPath.Dequeue();
+            BeamPath.Enqueue(new BeamPoint { Id = id, Stamp = stamp, Position = origin,
+                Rotation = Quaternion.Euler(0f, 0f, angle) });
+            return;
+        }
+        if (timed && fields[0] != "hit")
+            BossPlayback.Schedule(stamp, () => Replay(fields, id, stamp));
+        else
+            Replay(fields, id, stamp);
+    }
+
+    private static void Replay(string[] fields, int id, float stamp)
+    {
+        var boss = FindBoss();
+        if (boss == null) return;
         if (boss.Behaviour != null)
         {
             if (fields.Length >= 2 && fields[0] == "beam")
             {
                 if (!boss.Dead || fields[1] == "end")
+                {
+                    _activeBeam = id;
+                    _beamStamp = stamp;
                     ReceiveBeam(boss.Behaviour.HomingLaserAttack?.beamLauncher, fields);
+                }
                 return;
             }
             if (fields.Length >= 3 && fields[0] == "lightning")
@@ -683,7 +748,10 @@ internal static class SierpesSync
     {
         EndReplicaTailBeam();
         _tailBeamActive = false;
-        _nextBeamPose = 0f;
+        _nextBeamPose = _beamStamp = _beamSentAt = 0f;
+        _activeBeam = _incomingBeam = 0;
+        _lastBeam = null;
+        BeamPath.Clear();
         _boss = null;
         EndAttackReplay();
         _requestedTongue = -1;

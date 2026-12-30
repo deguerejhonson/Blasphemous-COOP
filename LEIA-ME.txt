@@ -1,5 +1,6 @@
 Blasphemous Co-op | Instalação e testes
-2.8.52
+Versão 2.8.63 (protocolo 16)
+A colisão de projéteis junto à parede foi confirmada em coop na 2.8.55. Na 2.8.57, o bumerangue voltou a aparecer e não houve lag perceptível no trecho testado. Usem o mesmo pacote nos dois PCs e a versão correspondente no servidor.
 
 
 INSTALAÇÃO
@@ -7,7 +8,13 @@ INSTALAÇÃO
 - Fechem o jogo e extraiam o ZIP completo diretamente na pasta que contém Blasphemous.exe. Usem a mesma versão nos dois PCs. Se a sessão usar servidor dedicado, atualizem também o servidor com o pacote correspondente. Para convidar, usem a lista de amigos do Steam. O atalho F9 usa o destinatário que cada jogador configurar localmente.
 
 
+O reteste da 2.8.54 em coop confirmou a correção do congelamento do anfitrião com o convidado como executor.
+
 ROTEIRO DE TESTES
+
+- O protocolo 15 exige a nova versão em todos os participantes. Comparar o ping no início, após atravessar salas e durante lutas com muitos efeitos. Parar de andar perto da borda da arena e comparar a posição final nos dois PCs. Verificar em ambos os sentidos os projéteis, os impactos, as transições de escada e o desaparecimento dos efeitos. Ao reconectar, conferir que a média de ping recomeça.
+
+- Espera e prontidão. Cruzar uma sala com chefe sem acionar a arena. O aviso não deve aparecer só pela presença do chefe. Depois, entrar até o gatilho, recuar e reunir a equipe. Alternar quem chega primeiro, terminar diálogos em tempos diferentes, testar a saída de um convidado e repetir após a morte da equipe. Conferir Esdras, as duas etapas de Isidora, Ten Piedad, Crisanta e Redux, Escribar, Amanecidas, Perpetva, irmãos da Muralha e os desafios dos Telhados. A barreira e os controles devem aguardar a equipe. Nenhuma luta deve começar apenas por tempo decorrido. Em caso de falha, guardar os dois logs com [CoopPing] e [CoopReady], o nome da sala e o último estado de cada jogador.
 
 - Inicialização e sessão. Abram o jogo, passem da tela inicial, aceitem um convite e façam uma transição de sala. Desconectem o convidado pelo menu do mod e repitam encerrando a sessão no anfitrião, inclusive durante uma transição de sala. O convidado deve chegar ao menu inicial e escolher o próprio save para voltar ao jogo. Confiram o inventário e os avanços pessoais ao carregar o save.
 
@@ -15,11 +22,36 @@ ROTEIRO DE TESTES
 - Chefes. Alternem quem chega primeiro. Confiram se a entrada permite recuar enquanto a equipe se reúne. Comparem a câmera, o diálogo, a liberação dos controles, o primeiro ataque e a finalização. Repitam com o convidado carregando a arena mais devagar para conferir os primeiros efeitos. Na Crisanta, deixem um jogador para trás e confiram se quem chegou primeiro pode recuar antes do diálogo e da trava de câmera. Depois, terminem o diálogo em momentos diferentes e confiram se a chefe inicia o combate quando todos terminarem. Repitam na transição para Redux. Em Escribar, terminem o diálogo em momentos diferentes e confiram a liberação dos controles e o primeiro ataque. Repitam após a transição para Last Son of the Miracle. Expósito e Nossa Senhora da Face Chamuscada funcionaram como esperado nas partidas reportadas. Priorizem os chefes com pendências nas notas de versão. No Boss Rush, repitam Ten Piedad, Nossa Senhora, Três Angústias e Expósito e confiram a abertura, os efeitos e o retorno ao saguão.
 
 
+- Desempenho no Vivobook (teste na 2.8.62). Guardem os dois logs. Com a mesma resolução e limite de FPS, comparem pelo menos 20 segundos em cada situação. No Guardião (D17Z01S11), observem as chamas roxas avançando pelo chão. Na Face Chamuscada (D02Z03S20), separem o laser simples, o triplo e as rajadas. Em Sierpes, observem o feixe da cauda, os raios e o fim dos rastros. Repitam em D03Z01S02 com o notebook como observador e executor. Confiram também mira, dano, colisão junto à parede, efeitos de impacto e desaparecimento dos efeitos após a reutilização.
+
+  [CoopFrameTiming] mostra médias e máximos em ms por quadro a cada cinco segundos. Confiram bossesMs, queueMs, fightScans, areaScans e peakRemoteVisuals. topDispatch e slowestDispatch já entram em queueMs. [CoopElderTiming] separa AREA e JUMP, com o tempo de início e até dois segundos de observação.
+
+  [CoopFlameTiming] compara visible e hidden pelo número de quadros, média e pior tempo em ms. Confiram segments, reused, peakVisible e missing. Se faltar algum trecho ou o pico for zero durante o golpe, a medida de visibilidade pode estar incompleta. spawnTotalMs soma a criação e reutilização dos trechos. owners informa quantas consultas aproveitaram o dono já registrado sobre o total de consultas.
+
+  [CoopVfxTiming] compara beamOn e beamOff pelo número de quadros e tempo médio em ms. Procurem janelas da mesma luta com amostras dos dois grupos. Um feixe ativo pode estar fora da câmera. launchMs e beamWeaponMs medem os lançadores e as armas do feixe. areaMs, simpleMs, trailMs e trapMs medem áreas, efeitos simples, rastros e armadilhas elétricas. playbackMs inclui reprodução e contato remotos e está contido em enemiesMs. playerFxMs mede a coleta local de habilidades e partículas. spriteScans conta buscas globais compartilhadas. Os tempos de CPU podem se sobrepor e não medem a GPU.
+
+- Saída do convidado durante o combate. Confiram se o anfitrião continua jogando, se o jogador que saiu desaparece da sala e se ele consegue entrar novamente. Verifiquem no log do anfitrião se os avisos de fila ausente se repetem após uma falha de envio.
+
+- Sensores do aliado remoto (2.8.59). Mantenham o executor afastado e aproximem só o aliado do BellCarrier. Testem visão e audição separadamente, invertam o executor e repitam com outro inimigo e um evento de proximidade. Confiram se o aliado não libera interações pessoais à distância, não muda a câmera do outro e não duplica dano de jarros, espinhos ou minas. Ver docs/BELL-CARRIER.md.
+
+- Chefes (2.8.59 DebugTools, protocolo 16). Na 2.8.59, usem a mesma versão nos dois PCs e no servidor. Repitam cada luta com a ordem de chegada invertida. Comparem o início do golpe, o ponto de impacto, o fim do efeito, a troca de fase e a volta após uma derrota. Verifiquem a lista por encontro em docs/REPRODUCAO-CHEFES.md. Guardem os dois logs e o ping de cada jogador antes e durante a luta. Em DebugTools, [CoopBossTiming] registra as poses principais enviadas, dispensadas e recebidas, a margem em ms e os eventos visuais processados pela fila. [CoopEnemyTiming] cobre os atores de sala.
+
+- Guardião do Lamento Mudo (BS13, 2.8.59). Alternem o anfitrião e quem entra primeiro na arena. Façam o alvo correr e mudar de direção durante a preparação do salto. Comparem a saída do chão, a trajetória, o pouso e a onda de impacto nas duas telas. Confiram também o ataque de área seguinte e o reinício após uma derrota. Guardem os logs dos dois PCs e procurem [CoopWarden] no convidado.
+
 - Ataques de chefes. Em Quirce, comparem cada explosão do multi-dash e do arremesso da espada. Nas Amanecidas e em Laudes, fiquem em lados opostos e comparem o alvo, a mira, o alcance dos feixes, o efeito quando o feixe bate na parede, as minas e a direção das investidas. Nas Amanecidas e em Laudes, terminem a apresentação em momentos diferentes. O combate deve aguardar os dois. Em Laudes, reconectem após uma troca de arma e confiram a arma, o escudo e as plataformas antes do próximo ataque. No Sentinela, registrem a fase e a ação que produz qualquer explosão divergente.
 
 
+- UniversalProjectileSync (teste 24, protocolo 15). Na 2.8.58, alternem o executor e repitam o mesmo tiro comum em espaço aberto e com o observador de costas para a parede. Espera-se um único dano em ambos os casos. Repitam com a parede entre o inimigo e o jogador e durante a invulnerabilidade do dash. Nesses dois casos não deve haver dano. Comparem os registros de mesmo disparo nos dois PCs. Um contato recuperado após o impacto deve aparecer no executor como accepted com active=False e wall=True.
+  Comecem por uma sala com tiros comuns. Comparem o ping com a 2.8.55, o movimento dos personagens, o contato com o cenário e o resultado ao desviar. Anotem a sala e quem entrou primeiro. Guardem os dois LogOutput.log. Procurem [CoopProjectile] launch no executor, start e show no observador e eventuais mensagens fallback ou missing. Os registros launch e start aparecem uma vez por modelo em cada sala.
+  Para comparar a cobertura dos disparos, registrem separadamente o som, a imagem, o dano e o contato com o cenário para o bumerangue de ferro, o livro da variante do mesmo inimigo, a pedra do Stoner e o disparo do Swimmer. Testem o ataque instantâneo da Melted Lady separadamente. Confiram o rastro do espinho do Ten Piedad e as faíscas do machado da Amanecida.
+  Testem primeiro com a sala carregada nos dois PCs. Depois, alternem quem chega com o disparo em voo e quem entra após o impacto. Quem chega deve ver a posição atual sem repetir o lançamento ou receber dano do percurso anterior. Repitam com um disparo reto, uma curva, o bumerangue do Expósito, o jarro, os dois projéteis do Roller, o tiro da parede, o espinho do Ten Piedad e o machado da Amanecida. Confiram se o rastro, a luz, as partículas e o som terminam no ponto correto. Saiam da sala com o disparo ativo para trocar o executor. Confiram que nenhum disparo antigo reaparece. Em uma build DebugTools, guardem os registros [CoopProjectile] e [CoopDiag][Projectile contact] dos dois jogadores.
+
 - Combate. No Ten Piedad, alternem quem atrai o chefe e confiram se ele persegue e ataca o convidado. Testem o dash através do corpo durante e fora da janela de passagem. Com a sincronização de inimigos ativa, alternem quem executa a sala. Testem projéteis em pé, agachado, no salto e no dash. Comparem o contato que cada pessoa vê, a perda de vida, a reação ao golpe e o sumiço do disparo. Com um perfurante, alinhem dois jogadores e confiram a passagem pelos dois. Tentem uma segunda entrada no mesmo disparo e comparem com a regra do ataque em jogo solo. Repitam com um ataque de múltiplos acertos e registrem quantos contatos o consomem. Em um disparo que some ao tocar o jogador, comparem o ponto em que desaparece e onde tocam os efeitos de impacto. Em um disparo com rastro ou emissor que liga ou desliga durante o voo, verifiquem o estado antes e depois da mudança, com outro jogador chegando durante o voo. Confiram também o disparo do Wall Enemy, o machado da Amanecida e os projéteis com partículas ou malha sem sprite, inclusive com um jogador entrando durante o voo. Observem a poeira do recuo do Penitente.
 
+
+- Fluidez dos inimigos e efeitos (2.8.58 DebugTools). Permaneçam pelo menos 15 segundos na mesma sala com inimigos em movimento e ataques repetidos. Alternem o executor da sala e guardem os dois LogOutput.log. Em [CoopEnemyTiming], confiram fps e fixedMs nos dois PCs. No executor, motionHz e effectHz contam ciclos de captura por segundo. Os campos sent e skipped contam poses enviadas e dispensadas. No observador, received conta poses recebidas, replaced conta as substituídas antes da aplicação e pastLastSample indica quantas atualizações de inimigos chegaram além da última amostra disponível, inclusive durante pausas entre correções de inimigos parados. O campo bufferMs indica a margem de interpolação e clipPoses conta as poses que passaram na comparação com o clipe local. Anotem se o atraso aparece no movimento, no início do efeito ou nos dois.
+
+- Parry (2.8.58). Alternem quem defende e quem executa a sala. Comparem a defesa no vazio, o bloqueio de projétil com recuo, o parry corpo a corpo e o contra-ataque perfeito. Testem para os dois lados. Confiram o som inicial, as faíscas do bloqueio, a poeira do parry e o relâmpago quando o jogo o produzir. Repitam em sequência para verificar se o som da estocada para junto com o original e se cada impacto toca só uma vez. Comparem de perto e fora do alcance do áudio.
 
 - Impactos da Mea Culpa. A UniversalSwordSync foi confirmada em coop nos cenários relatados. Alternem quem ataca Melquíades, incluindo os carregadores, e repitam em inimigos comuns e no Confessor. Confiram a posição e o tipo das faíscas, o sangue quando o jogo o gerar e o som de cada contato perto e fora da tela. Testem também um golpe que atinja mais de um alvo.
 
@@ -39,3 +71,5 @@ AO REGISTRAR UMA FALHA
 
 
 - Consultem NOTAS-DE-VERSAO.txt para saber quais pontos ainda estão abertos. Refaçam os testes já confirmados quando mexerem na área correspondente ou quando houver regressão.
+
+- No teste da Face Chamuscada, comparem as rajadas com os intervalos sem disparos. Em [CoopAudioTiming], enemyDispatchMs e otherDispatchMs mostram o tempo médio e máximo por quadro do áudio recebido. spatialMs mede a atualização espacial dos sons remotos. Guardem os dois logs.

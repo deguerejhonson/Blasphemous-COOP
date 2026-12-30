@@ -24,8 +24,6 @@ namespace Blasphemous.Multiplayer.Client.BossSync;
 [HarmonyPatch]
 internal static class TenPiedadSync
 {
-    private const float SampleInterval = 0.08f;
-    private const float ReadyRetryInterval = 1f;
     private const byte BodyBarrierPresent = 16;
     private const byte BodyBarrierEnabled = 32;
     private static readonly string[] NativeAttackEvents =
@@ -38,27 +36,21 @@ internal static class TenPiedadSync
 
     private struct Frame
     {
-        internal float Timestamp;
         internal int Animation;
         internal float Phase;
         internal byte Visual;
     }
 
-    private static readonly Queue<Frame> Frames = new();
-    private static readonly HashSet<string> ReadyGuests = new();
     private static readonly AccessTools.FieldRef<PietyMonsterBehaviour, PietyMonster> PietyOwner =
         AccessTools.FieldRefAccess<PietyMonsterBehaviour, PietyMonster>("_pietyMonster");
     private static PietyMonster _replica;
     private static PietyMonster _feetSensorOwner;
     private static Collider2D _feetSensor;
-    private static RemoteTransformSmoother _motion;
     private static Animator _animator;
     private static bool _fireEvents;
     private static bool _applyRootMotion;
     private static bool _pausedTree;
     private static bool _hasBodyBarrierState;
-    private static float _lastReceived = float.NegativeInfinity;
-    private static float _nextReady;
 
     private static string Room => Core.LevelManager?.currentLevel?.LevelName;
     private static bool InRoom => Protocol.IsTenPiedadRoom(Room) &&
@@ -83,52 +75,15 @@ internal static class TenPiedadSync
             : BodyBarrierPresent;
     }
 
-    internal static bool CanStartCombat()
-    {
-        if (!InRoom || Main.Multiplayer.SteamSessionManager?.IsHost != true)
-            return true;
-
-        var multiplayer = Main.Multiplayer;
-        bool ready = true;
-        foreach (var player in multiplayer.OtherPlayerManager.AllConnectedPlayers)
-        {
-            if (player == null || player.Team != multiplayer.PlayerTeam || player.Name == multiplayer.PlayerName)
-                continue;
-
-            if (player.CurrentScene != Room || player.IsWatchingOtherRoom)
-                ReadyGuests.Remove(player.Name);
-            if (!multiplayer.WorldResetManager.IsTeammateDead(player.Name) && !ReadyGuests.Contains(player.Name))
-                ready = false;
-        }
-        return ready;
-    }
-
-    internal static void ReceiveGuestReady(string playerName, bool ready)
-    {
-        if (!InRoom || Main.Multiplayer.SteamSessionManager?.IsHost != true)
-            return;
-
-        var multiplayer = Main.Multiplayer;
-        var player = multiplayer.OtherPlayerManager.FindConnectedPlayer(playerName);
-        if (player == null || player.Team != multiplayer.PlayerTeam || player.CurrentScene != Room ||
-            player.IsWatchingOtherRoom)
-            return;
-
-        if (!ready)
-            ReadyGuests.Remove(playerName);
-        else if (ReadyGuests.Add(playerName))
-            ModLog.Info($"[CoopDiag][TenPiedad] {playerName} finished the presentation");
-    }
+    internal static bool CanStartCombat(BossFightManager fight) =>
+        !InRoom || Main.Multiplayer.SteamSessionManager?.IsHost != true || BossReadiness.Check(fight);
 
     internal static void UpdateGuestReady(BossFightManager fight)
     {
-        if (!IsGuest || fight.Boss is not PietyMonster boss || boss.Dead ||
-            _lastReceived != float.NegativeInfinity || Time.unscaledTime < _nextReady)
+        if (!IsGuest || fight.Boss is not PietyMonster boss || boss.Dead || BossReadiness.LocalCombatReady(fight))
             return;
-
         PrepareReplica(boss);
-        _nextReady = Time.unscaledTime + ReadyRetryInterval;
-        Main.Multiplayer.NetworkManager.SendBossProximityReady(Room, Protocol.TenPiedadBossId, true);
+        BossReadiness.Check(fight);
     }
 
     internal static PietyMonster DamageOwner(Entity entity, GameObject source)
@@ -143,7 +98,7 @@ internal static class TenPiedadSync
         if (weapon is PietyRoot root && root.Manager != null)
             return root.Manager.PietyMonster;
         return (weapon != null ? weapon.WeaponOwner as PietyMonster : null) ??
-            EnemyProjectileSync.GetHitOwner(source) as PietyMonster;
+            UniversalProjectileSync.GetHitOwner(source) as PietyMonster;
     }
 
     internal static void PrepareGuestCombat(BossFightManager fight)
@@ -159,9 +114,6 @@ internal static class TenPiedadSync
 
         ClearRoom();
         _replica = boss;
-        _motion = boss.GetComponent<RemoteTransformSmoother>() ??
-            boss.gameObject.AddComponent<RemoteTransformSmoother>();
-        _motion.SetManualUpdate(true);
         _animator = boss.Animator;
         if (_animator != null)
         {
@@ -179,7 +131,7 @@ internal static class TenPiedadSync
     }
 
     internal static bool ApplyHostPose(PietyMonster boss, Vector3 position, Quaternion rotation,
-        byte visual, int animation, float phase, float receivedAt)
+        byte visual, int animation, float phase)
     {
         if (!IsGuest || boss == null || boss.Dead || (visual & 2) == 0)
             return false;
@@ -187,33 +139,8 @@ internal static class TenPiedadSync
         PrepareReplica(boss);
         if (!boss.gameObject.activeSelf)
             boss.gameObject.SetActive(true);
-        if (receivedAt != _lastReceived)
-        {
-            if (_lastReceived == float.NegativeInfinity)
-                ModLog.Info("[CoopDiag][TenPiedad] Received first host combat pose");
-            _lastReceived = receivedAt;
-            bool restart = _motion.SetSnapshotTarget(position, rotation, boss.transform.localScale,
-                localPosition: false, sampleInterval: SampleInterval, interpolationDelay: SampleInterval,
-                snapDistance: 5f, receivedAt: receivedAt, extrapolate: false);
-            var frame = new Frame { Timestamp = _motion.LatestSampleTime, Animation = animation, Phase = phase, Visual = visual };
-            if (restart)
-            {
-                Frames.Clear();
-                ApplyFrame(boss, frame);
-            }
-            else
-            {
-                Frames.Enqueue(frame);
-                if (Frames.Count > 8)
-                    Frames.Dequeue();
-            }
-        }
-        _motion.Advance();
-        Frame? current = null;
-        while (Frames.Count > 0 && Frames.Peek().Timestamp <= _motion.RenderTime)
-            current = Frames.Dequeue();
-        if (current.HasValue)
-            ApplyFrame(boss, current.Value);
+        boss.transform.SetPositionAndRotation(position, rotation);
+        ApplyFrame(boss, new Frame { Animation = animation, Phase = phase, Visual = visual });
         return true;
     }
 
@@ -223,8 +150,7 @@ internal static class TenPiedadSync
             _animator.layerCount > 0 && frame.Animation != 0 && !float.IsNaN(frame.Phase) &&
             !float.IsInfinity(frame.Phase) && _animator.HasState(0, frame.Animation))
         {
-            _animator.Play(frame.Animation, 0, frame.Phase);
-            _animator.Update(0f);
+            BossPlayback.ApplyReplicaPhase(_animator, frame.Animation, frame.Phase);
         }
         if (boss.SpriteRenderer != null && (frame.Visual & 8) != 0)
         {
@@ -401,7 +327,7 @@ internal static class TenPiedadSync
     {
         var owner = __instance.WeaponOwner as PietyMonster;
         if (owner != null)
-            TrackEffect(owner, __instance.gameObject, owner.PietyBehaviour?.SpitAttack?.SpitPrefab);
+            UniversalProjectileSync.TrackThorn(__instance, owner);
     }
 
     [HarmonyPostfix, HarmonyPatch(typeof(PietyBush), nameof(PietyBush.SetOwner))]
@@ -411,7 +337,7 @@ internal static class TenPiedadSync
     private static void TrackEffect(PietyMonster owner, GameObject effect, GameObject prefab)
     {
         if (IsAuthority(owner) && EnemySync.IsRoomSyncActive && EnemySync.IsEncounterExecutor)
-            EnemyProjectileSync.ObserveNativeEffect(owner, effect, prefab, fastParticles: true);
+            UniversalProjectileSync.ObserveNativeEffect(owner, effect, prefab, fastParticles: true, immediate: true);
     }
 
     [HarmonyTranspiler, HarmonyPatch(typeof(PietyMonster), nameof(PietyMonster.Damage), new[] { typeof(Hit) })]
@@ -447,11 +373,8 @@ internal static class TenPiedadSync
             _animator.fireEvents = _fireEvents;
             _animator.applyRootMotion = _applyRootMotion;
         }
-        if (_motion != null)
-            _motion.Stop();
         var previous = _replica;
         _replica = null;
-        _motion = null;
         _animator = null;
         if (resumeBehaviour && _pausedTree && previous != null && !previous.Dead && previous.isActiveAndEnabled)
             previous.PietyBehaviour?.StartBehaviour();
@@ -459,9 +382,5 @@ internal static class TenPiedadSync
         _hasBodyBarrierState = false;
         _feetSensorOwner = null;
         _feetSensor = null;
-        _lastReceived = float.NegativeInfinity;
-        _nextReady = 0f;
-        ReadyGuests.Clear();
-        Frames.Clear();
     }
 }

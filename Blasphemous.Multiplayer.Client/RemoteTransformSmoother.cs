@@ -63,7 +63,7 @@ internal sealed class RemoteTransformSmoother : MonoBehaviour
     // A true result means playback started a new interpolation buffer.
     internal bool SetSnapshotTarget(Vector3 position, Quaternion rotation, Vector3 scale,
         bool localPosition, float sampleInterval, float interpolationDelay, float snapDistance, float? receivedAt = null,
-        bool extrapolate = true)
+        bool extrapolate = true, bool sourceTime = false)
     {
         float now = receivedAt ?? Time.unscaledTime;
         sampleInterval = Mathf.Clamp(sampleInterval, 1f / 60f, 0.25f);
@@ -97,7 +97,7 @@ internal sealed class RemoteTransformSmoother : MonoBehaviour
         Snapshot previous = _snapshots[_snapshots.Count - 1];
         // Multiple queued packets can be applied during one game frame. Preserve their
         // sampling cadence instead of assigning every snapshot the same local timestamp.
-        if (sampleTime - previous.Time < sampleInterval * 0.5f)
+        if (!sourceTime && sampleTime - previous.Time < sampleInterval * 0.5f)
             sampleTime = previous.Time + sampleInterval;
 
         AddSnapshot(new Snapshot

@@ -145,7 +145,7 @@ internal static partial class ThreeAnguishesSync
     }
 
     private static void SendAttackVisual(string payload) =>
-        EnemySync.TrySendRoomEvent(Protocol.ThreeAnguishesAttackMessage + "/" + payload);
+        BossPlayback.SendRoomEffect(Protocol.ThreeAnguishesAttackMessage + "/" + payload);
 
     private static string EncodeAttackPose(Transform transform, bool local = false)
     {

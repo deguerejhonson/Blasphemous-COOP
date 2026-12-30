@@ -68,6 +68,9 @@ internal static class EnemyLoopAudioSync
     private static readonly Dictionary<string, int[]> ParameterIndices = new();
     private static readonly Dictionary<IntPtr, LocalSound> Local = new();
     private static readonly Dictionary<AudioSource, LocalSound> LocalUnity = new();
+#if COOP_DEBUG_TOOLS
+    private static readonly Dictionary<string, string> IdleLoopTrace = new();
+#endif
     private static readonly FieldInfo PietatSource = AccessTools.Field(typeof(Pietat), "pietatAudioSource");
     private static readonly Dictionary<KeyValuePair<string, string>, RemoteSound> Remote = new();
     private static readonly Dictionary<string, float> RetryAt = new();
@@ -79,6 +82,7 @@ internal static class EnemyLoopAudioSync
     private static readonly List<IntPtr> ExpiredLocal = new();
     private static readonly List<AudioSource> ExpiredUnity = new();
     private static readonly List<KeyValuePair<string, string>> ExpiredRemote = new();
+    private static float _nextRemoteSpatial;
     private static float _nextSample;
     private static float _nextDiscovery;
     private static bool _requestedSnapshot;
@@ -170,11 +174,19 @@ internal static class EnemyLoopAudioSync
                     object value = field.GetValue(audio);
                     if (value is EventInstance sound)
                     {
+#if COOP_DEBUG_TOOLS
+                        if (IsIdleLoopField(field.Name))
+                            TraceIdleLoop(enemy, audio, field, sound);
+#endif
                         Discover(sound, audio.transform, enemy);
                     }
                     else if (value is IEnumerable<EventInstance> sounds)
                         foreach (var instance in sounds)
                         {
+#if COOP_DEBUG_TOOLS
+                            if (IsIdleLoopField(field.Name))
+                                TraceIdleLoop(enemy, audio, field, instance);
+#endif
                             Discover(instance, audio.transform, enemy);
                         }
                 }
@@ -185,10 +197,10 @@ internal static class EnemyLoopAudioSync
         }
         EnemyIdleAudioSync.Prune();
 
-        foreach (var weapon in EnemyProjectileSync.TrackedEnemyProjectiles)
+        foreach (var weapon in UniversalProjectileSync.TrackedEnemyProjectiles)
             if (weapon != null && weapon.gameObject.activeInHierarchy)
             {
-                Enemy owner = EnemyProjectileSync.OwnerOf(weapon) as Enemy;
+                Enemy owner = UniversalProjectileSync.OwnerOf(weapon) as Enemy;
                 foreach (var field in GetEventFields(weapon.GetType()))
                     if (field.GetValue(weapon) is EventInstance sound)
                         Discover(sound, weapon.transform, owner);
@@ -515,9 +527,9 @@ internal static class EnemyLoopAudioSync
         remote.Expires = Time.unscaledTime + RemoteTimeout;
         if (extended && parts[9].Length > 0)
             ApplyParameters(remote, parts[9]);
-        ApplySpatial(remote);
         if (start)
         {
+            ApplySpatial(remote);
             if (remote.Source != null)
                 remote.Source.Play();
             else
@@ -628,6 +640,42 @@ internal static class EnemyLoopAudioSync
         }
     }
 
+#if COOP_DEBUG_TOOLS
+    private static bool IsIdleLoopField(string name) =>
+        name.IndexOf("idle", StringComparison.OrdinalIgnoreCase) >= 0 ||
+        name.IndexOf("floating", StringComparison.OrdinalIgnoreCase) >= 0;
+
+    private static void TraceIdleLoop(Enemy owner, Component component, FieldInfo field, EventInstance sound)
+    {
+        bool valid = sound.isValid();
+        string playback = "invalid";
+        string path = string.Empty;
+        if (valid)
+        {
+            if (sound.getPlaybackState(out PLAYBACK_STATE state) == FMOD.RESULT.OK)
+                playback = state.ToString();
+            if (sound.getDescription(out var description) == FMOD.RESULT.OK)
+                description.getPath(out path);
+        }
+
+        bool visible = false;
+        foreach (var renderer in owner.GetComponentsInChildren<Renderer>(false))
+            if (renderer != null && renderer.isVisible)
+            {
+                visible = true;
+                break;
+            }
+        bool authoritative = EnemySync.IsAuthoritativeEnemy(owner);
+        string key = owner.GetInstanceID() + "/" + component.GetInstanceID() + "/" + field.Name;
+        string sample = valid + "/" + playback + "/" + path + "/" + visible + "/" + authoritative;
+        if (IdleLoopTrace.TryGetValue(key, out string previous) && previous == sample)
+            return;
+        IdleLoopTrace[key] = sample;
+        ModLog.Info($"[CoopDiag][Enemy idle audio] owner={owner.name} type={owner.GetType().Name} " +
+            $"component={component.GetType().Name} field={field.Name} event={path} valid={valid} " +
+            $"playback={playback} visible={visible} authoritative={authoritative}");
+    }
+#endif
 
     private static void ApplySpatial(RemoteSound sound)
     {
@@ -639,6 +687,13 @@ internal static class EnemyLoopAudioSync
 
     private static void UpdateRemote()
     {
+        if (Time.unscaledTime < _nextRemoteSpatial)
+            return;
+        _nextRemoteSpatial = Time.unscaledTime + RefreshInterval;
+#if COOP_DEBUG_TOOLS
+        long spatialStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        CoopFrameTiming.RemoteSpatialUpdates += Remote.Count;
+#endif
         foreach (var entry in Remote)
         {
             if (Time.unscaledTime >= entry.Value.Expires)
@@ -650,6 +705,9 @@ internal static class EnemyLoopAudioSync
         foreach (var id in ExpiredRemote)
             StopRemote(id, immediate: false);
         ExpiredRemote.Clear();
+#if COOP_DEBUG_TOOLS
+        CoopFrameTiming.RemoteAudioSpatial.Add(spatialStart);
+#endif
     }
 
     private static void StopRemote(KeyValuePair<string, string> id, bool immediate)
@@ -700,9 +758,13 @@ internal static class EnemyLoopAudioSync
         LocalUnity.Clear();
         EnemyIdleAudioSync.ClearRoom();
         WorldNativeAudioSync.ClearRoom();
+#if COOP_DEBUG_TOOLS
+        IdleLoopTrace.Clear();
+#endif
         EnemyNativeEffects.ClearAudioSources();
         RoomEpoch++;
         _requestedSnapshot = false;
+        _nextRemoteSpatial = 0f;
         _nextSample = 0f;
         _nextDiscovery = 0f;
     }

@@ -34,6 +34,7 @@ public class TeamInfo
         internal readonly Dictionary<string, string> Life = new();
         internal readonly Dictionary<string, string> Motion = new();
         internal readonly Dictionary<string, string> Effects = new();
+        internal readonly Dictionary<string, ProjectilePacket> Shots = new();
     }
 
     internal void ReleaseBreakableReservations(string playerIp)

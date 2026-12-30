@@ -32,6 +32,11 @@ namespace Blasphemous.Multiplayer.Client
                 { "f8", SetEditorShortcut },
                 { "enemies", SetEnemySync },
                 { "invitefriend", SetInviteFriend },
+#if COOP_DEBUG_TOOLS
+                { "teleport", SetMapTeleport },
+                { "hitkill", SetHitKill },
+                { "god", SetGodMode },
+#endif
 #if DEBUG
                 { "damage", Damage },
 #endif
@@ -51,6 +56,12 @@ namespace Blasphemous.Multiplayer.Client
             Write("coop enemies [on|off] — teste de sincronização de inimigos");
             Write("coop invitefriend [SteamID64|default|off|status] — F9 hospeda e convida. F10 aceita o último convite.");
             Write("F11 desconecta da sessão atual.");
+#if COOP_DEBUG_TOOLS
+            Write("F12 alterna modo deus, hit kill e teleporte juntos.");
+            Write("coop teleport [on|off|status] — selecione a célula no mapa e pressione Espaço");
+            Write("coop hitkill [on|off|status] — golpes letais do Penitente");
+            Write("coop god [on|off|status] — vida e fervor cheios, sem culpa");
+#endif
             Write("coop cherub [allied|familiar|off] — lista e prévias do Querubim");
         }
 
@@ -94,6 +105,54 @@ namespace Blasphemous.Multiplayer.Client
             Write(option is "off" or "default" ? "Destinatário do F9 removido." : "Destinatário atualizado. Use F9 em um save aberto para hospedar e convidar.");
         }
 
+#if COOP_DEBUG_TOOLS
+        private void SetMapTeleport(string[] parameters)
+        {
+            if (!TryReadDebugToggle("teleport", parameters, out bool? enabled))
+                return;
+            if (enabled.HasValue)
+                DebugMapTeleport.SetEnabled(enabled.Value);
+            Write(DebugMapTeleport.Enabled ? "Teleporte ativado. Destaque uma célula no mapa e pressione Espaço." : "Teleporte desativado.");
+        }
+
+        private void SetHitKill(string[] parameters)
+        {
+            if (!TryReadDebugToggle("hitkill", parameters, out bool? enabled))
+                return;
+            if (enabled.HasValue)
+                DebugPenitentHitKill.Enabled = enabled.Value;
+            Write(DebugPenitentHitKill.Enabled ? "Hit kill ativado para o seu Penitente." : "Hit kill desativado.");
+        }
+
+        private void SetGodMode(string[] parameters)
+        {
+            if (!TryReadDebugToggle("god", parameters, out bool? enabled))
+                return;
+            if (enabled.HasValue)
+            {
+                DebugPenitentHitKill.GodMode = enabled.Value;
+                DebugPenitentHitKill.UpdateGodMode();
+            }
+            Write(DebugPenitentHitKill.GodMode ? "Modo deus ativado para o seu Penitente." : "Modo deus desativado.");
+        }
+
+        private bool TryReadDebugToggle(string command, string[] parameters, out bool? enabled)
+        {
+            enabled = null;
+            string option = parameters.Length == 0 ? "status"
+                : parameters.Length == 1 ? parameters[0].ToLowerInvariant()
+                : string.Empty;
+            switch (option)
+            {
+                case "on": enabled = true; return true;
+                case "off": enabled = false; return true;
+                case "status": return true;
+                default:
+                    Write($"Uso: coop {command} [on|off|status]");
+                    return false;
+            }
+        }
+#endif
 
         private void SetEnemySync(string[] parameters)
         {

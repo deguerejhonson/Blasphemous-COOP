@@ -102,6 +102,7 @@ namespace Blasphemous.Multiplayer.Client.Network
 
         private void OnConnectOld(string ipAddress, string room, string player, string password, byte team)
         {
+            Main.Multiplayer.PingManager.Reset();
             ModLog.Info("Established basic connection");
 
             _connectionStatus = ConnectionStatus.Attempting;
@@ -132,7 +133,7 @@ namespace Blasphemous.Multiplayer.Client.Network
 
         private void QueueMesssage(byte[] data, NetworkType type)
         {
-            if (data == null || data.Length == 0 || _connectionStatus == ConnectionStatus.Disconnected ||
+            if (data == null || data.Length == 0 || data.Length > ushort.MaxValue || _connectionStatus == ConnectionStatus.Disconnected ||
                 (_usingSteamP2P && !IsConnected && type != NetworkType.Intro &&
                     (type != NetworkType.WorldBaseline || !IsArriving)))
                 return;
@@ -204,6 +205,9 @@ namespace Blasphemous.Multiplayer.Client.Network
                     var messageData = new byte[length];
                     receivingQueue.CopyTo(startIdx + headerLength, messageData, 0, length);
                     startIdx += frameLength;
+#if COOP_DEBUG_TOOLS
+                    long dispatchStart = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
                     try
                     {
                         DispatchMessage(type, messageData);
@@ -213,6 +217,9 @@ namespace Blasphemous.Multiplayer.Client.Network
                         if (_loggedReceiveErrors.Add(type))
                             ModLog.Error($"[CoopNetwork] Failed to process {type}: {exception}");
                     }
+#if COOP_DEBUG_TOOLS
+                    CoopFrameTiming.RecordDispatch(type, dispatchStart);
+#endif
                     if (_connectionStatus == ConnectionStatus.Disconnected)
                         return;
                 }
@@ -226,6 +233,7 @@ namespace Blasphemous.Multiplayer.Client.Network
         {
             switch (type)
                     {
+                case NetworkType.PositionSeed:
                 case NetworkType.Position: ReceivePosition(messageData); break;
                 case NetworkType.Animation: ReceiveAnimation(messageData); break;
                 case NetworkType.Direction: ReceiveDirection(messageData); break;
@@ -263,7 +271,8 @@ namespace Blasphemous.Multiplayer.Client.Network
                 case NetworkType.BossState: ReceiveBossState(messageData); break;
                 case NetworkType.BossFightRequest: ReceiveBossFightRequest(messageData); break;
                 case NetworkType.BossFightDenied: ReceiveBossFightDenied(messageData); break;
-                case NetworkType.BossProximityReady: ReceiveBossProximityReady(messageData); break;
+                case NetworkType.Projectile: EnemySync.ReceiveProjectile(ProjectilePacket.Decode(messageData)); break;
+                case NetworkType.BossReadiness: BossSync.BossReadiness.Receive(BossReadyPacket.Decode(messageData)); break;
                 case NetworkType.BossBlockStart: ReceiveBossBlockStart(messageData); break;
                 case NetworkType.BossPlayerDamage: ReceiveBossPlayerDamage(messageData); break;
                 case NetworkType.WorldReset: ReceiveWorldReset(messageData); break;
@@ -340,14 +349,14 @@ namespace Blasphemous.Multiplayer.Client.Network
 
         // Position
 
-        public void SendPosition(Vector2 position, byte? animation = null)
+        public void SendPosition(Vector2 position, byte? animation = null, bool initial = false)
         {
             List<byte> bytes = new();
             bytes.AddRange(BitConverter.GetBytes(position.x));
             bytes.AddRange(BitConverter.GetBytes(position.y));
             if (animation.HasValue)
                 bytes.Add(animation.Value);
-            QueueMesssage(bytes.ToArray(), NetworkType.Position);
+            QueueMesssage(bytes.ToArray(), initial ? NetworkType.PositionSeed : NetworkType.Position);
         }
 
         private void ReceivePosition(byte[] data)
@@ -1013,16 +1022,17 @@ namespace Blasphemous.Multiplayer.Client.Network
             QueueMesssage(bytes, NetworkType.BossFightRequest);
     }
 
-    public void SendBossProximityReady(string scene, string bossId, bool ready)
+    internal bool SendProjectile(ProjectilePacket packet)
     {
-        byte[] bytes = CreateBossFightMessage(scene, bossId);
-        if (bytes == null)
-            return;
-
-        List<byte> packet = new(bytes);
-        packet.Add(ready ? (byte)1 : (byte)0);
-        QueueMesssage(packet.ToArray(), NetworkType.BossProximityReady);
+        if (!IsConnected) return false;
+        var data = packet.Encode();
+        if (data == null) return false;
+        QueueMesssage(data, NetworkType.Projectile);
+        return true;
     }
+
+    internal void SendBossReadiness(BossReadyPacket packet) =>
+        QueueMesssage(packet.Encode(), NetworkType.BossReadiness);
 
     public void SendBossBlockStart(string scene, string bossId)
     {
@@ -1036,18 +1046,6 @@ namespace Blasphemous.Multiplayer.Client.Network
         if (!TryReadBossFightMessage(data, out string playerName, out string scene, out string bossId))
             return;
         Main.Multiplayer.BossSyncManager.ReceiveBossBlockStart(playerName, scene, bossId);
-    }
-
-    private void ReceiveBossProximityReady(byte[] data)
-    {
-        int index = ExtractNameFromData(data, out string playerName);
-        if (!TryReadString(data, ref index, out string scene) || string.IsNullOrEmpty(scene) ||
-            !TryReadString(data, ref index, out string bossId) || string.IsNullOrEmpty(bossId) ||
-            index + 1 != data.Length || data[index] > 1)
-            return;
-
-        Main.Multiplayer.BossSyncManager.ReceiveBossProximityReady(
-            playerName, scene, bossId, data[index] == 1);
     }
 
     public void SendBossIntroStart(string scene, string bossId)
@@ -1182,12 +1180,42 @@ namespace Blasphemous.Multiplayer.Client.Network
         QueueMesssage(packet.ToArray(), NetworkType.ElderAction);
     }
 
+    // A separate ordered message: the host resolves the point after preparation.
+    // Keep the original two-byte action intact, including for older clients.
+    private const byte WardenAim = 0xff;
+
+    internal void SendWardenAim(Vector3 origin, Vector3 aim)
+    {
+        if (!Main.Multiplayer.SteamSessionManager.IsHost) return;
+        var header = CreateBossFightMessage(Protocol.WardenScene, Protocol.WardenBossId);
+        if (header == null) return;
+        var packet = new List<byte>(header) { WardenAim };
+        packet.AddRange(BitConverter.GetBytes(origin.x));
+        packet.AddRange(BitConverter.GetBytes(origin.y));
+        packet.AddRange(BitConverter.GetBytes(origin.z));
+        packet.AddRange(BitConverter.GetBytes(aim.x));
+        packet.AddRange(BitConverter.GetBytes(aim.y));
+        packet.AddRange(BitConverter.GetBytes(aim.z));
+        QueueMesssage(packet.ToArray(), NetworkType.ElderAction);
+    }
+
     private void ReceiveElderAction(byte[] data)
     {
         if (Main.Multiplayer.SteamSessionManager.IsHost || data.Length < 5) return;
         int index = ExtractNameFromData(data, out string sender);
         if (sender == Main.Multiplayer.PlayerName || !TryReadString(data, ref index, out string scene) ||
-            !TryReadString(data, ref index, out string bossId) || data.Length - index != 2) return;
+            !TryReadString(data, ref index, out string bossId)) return;
+        if (scene == Protocol.WardenScene && bossId == Protocol.WardenBossId &&
+            data.Length - index == 25 && data[index] == WardenAim)
+        {
+            var origin = new Vector3(BitConverter.ToSingle(data, index + 1),
+                BitConverter.ToSingle(data, index + 5), BitConverter.ToSingle(data, index + 9));
+            var aim = new Vector3(BitConverter.ToSingle(data, index + 13),
+                BitConverter.ToSingle(data, index + 17), BitConverter.ToSingle(data, index + 21));
+            BossSync.WardenJumpSync.Receive(origin, aim);
+            return;
+        }
+        if (data.Length - index != 2) return;
         Main.Multiplayer.BossSyncManager.PlayElderAction(scene, bossId, data[index], data[index + 1] != 0);
     }
 
@@ -1276,7 +1304,19 @@ namespace Blasphemous.Multiplayer.Client.Network
         if (!TryReadString(data, ref index, out string eventName) || string.IsNullOrEmpty(eventName) || index != data.Length)
             return;
 
+#if COOP_DEBUG_TOOLS
+        long audioStart = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
         Main.Multiplayer.PlayerAudioSyncManager.Receive(playerName, eventName);
+#if COOP_DEBUG_TOOLS
+        if (eventName.StartsWith(Protocol.RoomEnemyAudioPrefix, StringComparison.Ordinal))
+        {
+            CoopFrameTiming.EnemyAudioPackets++;
+            CoopFrameTiming.EnemyAudioDispatch.Add(audioStart);
+        }
+        else
+            CoopFrameTiming.OtherAudioDispatch.Add(audioStart);
+#endif
     }
 
     public void SendProximityActivation(string scene, string triggerId)
@@ -1336,13 +1376,15 @@ namespace Blasphemous.Multiplayer.Client.Network
     }
 
     public void SendBossState(string scene, string bossId, Vector3 position, Quaternion rotation,
-        byte visual, int animationHash, float animationTime, float life, string targetName)
+        byte visual, int animationHash, float animationTime, float life, string targetName, float rate = 0f)
     {
         byte[] sceneBytes = Encoding.UTF8.GetBytes(scene ?? string.Empty);
         byte[] bossBytes = Encoding.UTF8.GetBytes(bossId ?? string.Empty);
         if (sceneBytes.Length == 0 || bossBytes.Length == 0 || sceneBytes.Length > byte.MaxValue || bossBytes.Length > byte.MaxValue)
             return;
 
+        if (!BossSync.BossPlayback.ShouldSend(bossId, position, rotation, visual, animationHash,
+            animationTime, life, targetName, rate)) return;
         List<byte> bytes = new();
         bytes.Add((byte)sceneBytes.Length);
         bytes.AddRange(sceneBytes);
@@ -1351,14 +1393,17 @@ namespace Blasphemous.Multiplayer.Client.Network
         bytes.AddRange(BitConverter.GetBytes(position.x));
         bytes.AddRange(BitConverter.GetBytes(position.y));
         bytes.AddRange(BitConverter.GetBytes(position.z));
-        bytes.AddRange(BitConverter.GetBytes(rotation.x));
-        bytes.AddRange(BitConverter.GetBytes(rotation.y));
-        bytes.AddRange(BitConverter.GetBytes(rotation.z));
-        bytes.AddRange(BitConverter.GetBytes(rotation.w));
+        // Reuse eight bytes of the old quaternion for capture time and cycle rate.
+        bytes.AddRange(BitConverter.GetBytes((short)Mathf.RoundToInt(rotation.x * 32767f)));
+        bytes.AddRange(BitConverter.GetBytes((short)Mathf.RoundToInt(rotation.y * 32767f)));
+        bytes.AddRange(BitConverter.GetBytes((short)Mathf.RoundToInt(rotation.z * 32767f)));
+        bytes.AddRange(BitConverter.GetBytes((short)Mathf.RoundToInt(rotation.w * 32767f)));
         bytes.Add(visual);
         bytes.AddRange(BitConverter.GetBytes(animationHash));
         bytes.AddRange(BitConverter.GetBytes(animationTime));
         bytes.AddRange(BitConverter.GetBytes(life));
+        bytes.AddRange(BitConverter.GetBytes(Time.unscaledTime));
+        bytes.AddRange(BitConverter.GetBytes(rate));
         bytes.AddRange(Encoding.UTF8.GetBytes(targetName ?? string.Empty));
         QueueMesssage(bytes.ToArray(), NetworkType.BossState);
     }
@@ -1375,7 +1420,7 @@ namespace Blasphemous.Multiplayer.Client.Network
 
         int bossLength = data[index++];
         // Position, rotation, visual flags, Animator state, and current life.
-        if (bossLength == 0 || index + bossLength + 41 > data.Length) return;
+        if (bossLength == 0 || index + bossLength + Protocol.BossPoseBytes > data.Length) return;
         string bossId = Encoding.UTF8.GetString(data, index, bossLength);
         index += bossLength;
 
@@ -1385,11 +1430,11 @@ namespace Blasphemous.Multiplayer.Client.Network
             BitConverter.ToSingle(data, index + 8));
         index += 12;
         Quaternion rotation = new(
-            BitConverter.ToSingle(data, index),
-            BitConverter.ToSingle(data, index + 4),
-            BitConverter.ToSingle(data, index + 8),
-            BitConverter.ToSingle(data, index + 12));
-        index += 16;
+            BitConverter.ToInt16(data, index) / 32767f,
+            BitConverter.ToInt16(data, index + 2) / 32767f,
+            BitConverter.ToInt16(data, index + 4) / 32767f,
+            BitConverter.ToInt16(data, index + 6) / 32767f);
+        index += 8;
         byte visual = data[index++];
         int animationHash = BitConverter.ToInt32(data, index);
         index += 4;
@@ -1397,6 +1442,14 @@ namespace Blasphemous.Multiplayer.Client.Network
         index += 4;
         float life = BitConverter.ToSingle(data, index);
         index += 4;
+        float stamp = BitConverter.ToSingle(data, index);
+        float rate = BitConverter.ToSingle(data, index + 4);
+        index += 8;
+        if (!(stamp >= 0f && stamp < float.MaxValue) || !(rate >= -100f && rate <= 100f) ||
+            !(Quaternion.Dot(rotation, rotation) > 0.5f && Quaternion.Dot(rotation, rotation) < 1.5f))
+            return;
+        float inv = 1f / Mathf.Sqrt(Quaternion.Dot(rotation, rotation));
+        rotation = new Quaternion(rotation.x * inv, rotation.y * inv, rotation.z * inv, rotation.w * inv);
         string targetName = index < data.Length
             ? Encoding.UTF8.GetString(data, index, data.Length - index)
             : null;
@@ -1407,7 +1460,7 @@ namespace Blasphemous.Multiplayer.Client.Network
             return;
 
         Main.Multiplayer.BossSyncManager.ReceiveBossState(
-            playerName, scene, bossId, position, rotation, visual, animationHash, animationTime, life, targetName);
+            playerName, scene, bossId, position, rotation, visual, animationHash, animationTime, life, targetName, stamp, rate);
     }
 
         // Ping
@@ -1423,12 +1476,14 @@ namespace Blasphemous.Multiplayer.Client.Network
 
         private void ReceivePing(byte[] data)
         {
+            if (data.Length < 4) return;
             float time = BitConverter.ToSingle(data, 0);
 
             int idx = 4;
             while (idx < data.Length)
             {
                 byte length = data[idx];
+                if (length == 0 || data.Length - idx < length + 3) return;
                 string name = Encoding.UTF8.GetString(data, idx + 1, length);
                 ushort ping = BitConverter.ToUInt16(data, idx + 1 + length);
                 idx += 1 + length + 2;

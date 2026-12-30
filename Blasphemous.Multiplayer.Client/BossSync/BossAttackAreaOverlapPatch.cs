@@ -1,4 +1,3 @@
-using Blasphemous.ModdingAPI;
 using Gameplay.GameControllers.Bosses;
 using Gameplay.GameControllers.Entities;
 using HarmonyLib;
@@ -32,26 +31,27 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             if (attackCollider == null || !attackCollider.enabled || !attackCollider.gameObject.activeInHierarchy)
                 return;
 
-            List<GameObject> overlapped = __result != null
-                ? new List<GameObject>(__result)
-                : new List<GameObject>();
+            List<GameObject> overlapped = null;
 
             foreach (Players.OtherPlayerScript player in Main.Multiplayer.OtherPlayerManager.AllActivePlayers)
             {
-                if (player == null)
+                if (player == null || (overlapped != null ? overlapped.Contains(player.gameObject)
+                    : __result != null && System.Array.IndexOf(__result, player.gameObject) >= 0))
                     continue;
 
                 Collider2D playerCollider = player.GetComponent<Collider2D>();
                 if (playerCollider == null || !playerCollider.enabled || !playerCollider.gameObject.activeInHierarchy ||
-                    !attackCollider.Distance(playerCollider).isOverlapped || overlapped.Contains(player.gameObject))
+                    !attackCollider.Distance(playerCollider).isOverlapped)
                     continue;
 
+                overlapped ??= __result != null ? new List<GameObject>(__result) : new List<GameObject>();
                 overlapped.Add(player.gameObject);
-                if (isBoss)
-                    ModLog.Info($"Boss attack area overlap included remote player {player.name}: {__instance.name}");
             }
 
-            __result = overlapped.ToArray();
+            if (overlapped != null)
+                __result = overlapped.ToArray();
+            else if (__result == null)
+                __result = new GameObject[0];
         }
     }
 }

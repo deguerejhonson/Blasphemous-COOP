@@ -49,6 +49,13 @@ internal struct ProjectileContactShape
 
     internal bool FindContact(Collider2D body, Vector2 center, Vector2? from, out bool overlapping, out Vector2 contact)
     {
+        return FindContact(body, center, from, out overlapping, out contact, out _);
+    }
+
+    internal bool FindContact(Collider2D body, Vector2 center, Vector2? from, out bool overlapping,
+        out Vector2 contact, out RaycastHit2D firstHit)
+    {
+        firstHit = default;
         contact = center;
         overlapping = false;
         Vector2 start = from ?? center;
@@ -84,13 +91,26 @@ internal struct ProjectileContactShape
         {
             if (Sweeps[i].collider != body)
                 continue;
-            contact = from.Value + heading * Sweeps[i].distance;
+            firstHit = Sweeps[i];
+            contact = from.Value + heading * firstHit.distance;
             return true;
         }
         return overlapping;
     }
 
-    internal string Encode()
+    internal bool Compatible(ProjectileContactShape next) => _kind == next._kind && Enabled == next.Enabled;
+
+    internal ProjectileContactShape Between(ProjectileContactShape next, float fraction)
+    {
+        if (!Compatible(next)) return this;
+        var result = this;
+        result.Offset = Vector2.Lerp(Offset, next.Offset, fraction);
+        result.Size = Vector2.Lerp(Size, next.Size, fraction);
+        result.Angle = Mathf.LerpAngle(Angle, next.Angle, fraction);
+        return result;
+    }
+
+    internal byte[] Encode()
     {
         var bytes = new byte[26];
         bytes[0] = (byte)_kind;
@@ -101,38 +121,29 @@ internal struct ProjectileContactShape
         Buffer.BlockCopy(BitConverter.GetBytes(Size.x), 0, bytes, 14, 4);
         Buffer.BlockCopy(BitConverter.GetBytes(Size.y), 0, bytes, 18, 4);
         Buffer.BlockCopy(BitConverter.GetBytes(Angle), 0, bytes, 22, 4);
-        return Convert.ToBase64String(bytes).Replace('/', '_');
+        return bytes;
     }
 
-    internal static bool TryDecode(string value, out ProjectileContactShape shape)
+    internal static bool TryDecode(byte[] bytes, out ProjectileContactShape shape)
     {
         shape = default;
-        if (value.Length != 36)
+        if (bytes == null) return false;
+        if (bytes.Length != 26 || bytes[0] > 4 || bytes[1] > 1)
             return false;
-        try
+        var decoded = new ProjectileContactShape
         {
-            var bytes = Convert.FromBase64String(value.Replace('_', '/'));
-            if (bytes.Length != 26 || bytes[0] > 4 || bytes[1] > 1)
-                return false;
-            var decoded = new ProjectileContactShape
-            {
-                _kind = (Kind)bytes[0], Enabled = bytes[1] == 1,
-                Sample = BitConverter.ToInt32(bytes, 2),
-                Offset = new Vector2(BitConverter.ToSingle(bytes, 6), BitConverter.ToSingle(bytes, 10)),
-                Size = new Vector2(BitConverter.ToSingle(bytes, 14), BitConverter.ToSingle(bytes, 18)),
-                Angle = BitConverter.ToSingle(bytes, 22)
-            };
-            if (decoded.Sample <= 0 || !IsFinite(decoded.Offset.x) || !IsFinite(decoded.Offset.y) ||
-                !IsFinite(decoded.Size.x) || !IsFinite(decoded.Size.y) || !IsFinite(decoded.Angle) ||
-                (decoded.Enabled && (decoded._kind == 0 || decoded.Size.x <= 0f || decoded.Size.y <= 0f)))
-                return false;
-            shape = decoded;
-            return true;
-        }
-        catch (FormatException)
-        {
+            _kind = (Kind)bytes[0], Enabled = bytes[1] == 1,
+            Sample = BitConverter.ToInt32(bytes, 2),
+            Offset = new Vector2(BitConverter.ToSingle(bytes, 6), BitConverter.ToSingle(bytes, 10)),
+            Size = new Vector2(BitConverter.ToSingle(bytes, 14), BitConverter.ToSingle(bytes, 18)),
+            Angle = BitConverter.ToSingle(bytes, 22)
+        };
+        if (decoded.Sample <= 0 || !IsFinite(decoded.Offset.x) || !IsFinite(decoded.Offset.y) ||
+            !IsFinite(decoded.Size.x) || !IsFinite(decoded.Size.y) || !IsFinite(decoded.Angle) ||
+            (decoded.Enabled && (decoded._kind == 0 || decoded.Size.x <= 0f || decoded.Size.y <= 0f)))
             return false;
-        }
+        shape = decoded;
+        return true;
     }
 
     private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);

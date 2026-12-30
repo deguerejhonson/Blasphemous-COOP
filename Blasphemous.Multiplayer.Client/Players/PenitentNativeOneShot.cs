@@ -122,6 +122,14 @@ internal static class PenitentNativeOneShot
         private static void Prefix(MethodBase __originalMethod, object[] __args, out bool __state)
         {
             __state = _forwarding;
+            if (__originalMethod.Name == "EventOneShotPanned" && __args[0] is string defense &&
+                NativeDefenseScope.OwnsSound(defense) && __args[1] is Vector3 origin)
+            {
+                _forwarding = true;
+                SendAt(defense, origin, path: true);
+                return;
+            }
+
             var penitent = Core.Logic?.Penitent;
             var enemy = PenitentSkillVisualSync.InNativeSkillImpact ? null : EnemyNativeEffects.Emitter;
             if (_forwarding || PenitentAudioSyncPatch.IsForwarding || SwordImpactSync.AudioPoint.HasValue ||
@@ -147,7 +155,7 @@ internal static class PenitentNativeOneShot
                 __originalMethod.Name == "PlayOneShotAttached" ||
                 key.StartsWith("event:/", StringComparison.OrdinalIgnoreCase);
             if (enemy != null)
-                EnemyProjectileSync.SendSound(key, point, path, delay);
+                UniversalProjectileSync.SendSound(key, point, path, delay);
             else
                 SendAt(key, point, path, delay);
         }

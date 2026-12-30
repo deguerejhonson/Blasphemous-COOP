@@ -23,18 +23,13 @@ internal static class IsidoraSync
     internal const string CampaignRoom = "D01BZ08S01";
     internal const string BossRushRoom = "D22Z01S18";
     internal const string BossId = "BS201";
-    internal const string ArenaReadyMessage = "coop/isidora/arena-ready";
-    internal const string IntroReadyMessage = "coop/isidora/intro-ready";
 
-    private static readonly HashSet<string> ArenaReady = new();
-    private static readonly HashSet<string> IntroReady = new();
     private static readonly Dictionary<HomingProjectile, GameObject> FlameTargets = new();
     private static readonly Dictionary<GameObject, Renderer[]> HiddenBlasts = new();
     private static readonly List<GameObject> RetiredBlasts = new();
 
     private static BossFightManager _fight;
-    private static bool _sentArenaReady, _sentIntroReady, _introStarted;
-    private static bool _deferredOpeningAttack, _openingAttackReleased;
+    private static bool _introStarted, _deferredOpeningAttack, _openingAttackReleased;
     private static int _audioPhase;
     private static bool _applyingAudioPhase;
     private static Animator _bonfireAnimator;
@@ -56,59 +51,19 @@ internal static class IsidoraSync
         return _fight;
     }
 
-    private static bool PartyReady(HashSet<string> ready)
-    {
-        var multiplayer = Main.Multiplayer;
-        foreach (var player in multiplayer.OtherPlayerManager.AllConnectedPlayers)
-        {
-            if (player == null || player.Team != multiplayer.PlayerTeam ||
-                multiplayer.WorldResetManager.IsTeammateDead(player.Name))
-                continue;
-            if (player.CurrentScene != Room || player.IsWatchingOtherRoom || !ready.Contains(player.Name))
-                return false;
-        }
-        return true;
-    }
-
-    internal static bool CanReleaseCombat(BossFightManager fight)
-    {
-        if (!IsEncounter(fight))
-            return true;
-        var multiplayer = Main.Multiplayer;
-        if (multiplayer.SteamSessionManager.IsHost)
-            return PartyReady(ArenaReady);
-
-        if (!_sentArenaReady)
-        {
-            multiplayer.NetworkManager.SendPlayerAudio(ArenaReadyMessage);
-            _sentArenaReady = true;
-        }
-        return true;
-    }
-
-    internal static void ReceiveReady(string playerName, bool intro)
-    {
-        if (!InCoop || !Main.Multiplayer.SteamSessionManager.IsHost)
-            return;
-        var player = Main.Multiplayer.OtherPlayerManager.FindConnectedPlayer(playerName);
-        if (player == null || player.Team != Main.Multiplayer.PlayerTeam || player.CurrentScene != Room || player.IsWatchingOtherRoom)
-            return;
-        if ((intro ? IntroReady : ArenaReady).Add(playerName))
-            ModLog.Info($"[CoopDiag][Isidora] {playerName} ready for {(intro ? "attacks" : "native entrance")}");
-    }
+    internal static bool CanReleaseCombat(BossFightManager fight) =>
+        !IsEncounter(fight) || BossReadiness.Check(fight);
 
     internal static void UpdateIntroduction(BossFightManager fight)
     {
-        if (!IsEncounter(fight) || !_introStarted || _sentIntroReady ||
-            Main.Multiplayer.SteamSessionManager.IsHost || BossNativePresentation.IsPlaying(fight.Boss))
-            return;
-        Main.Multiplayer.NetworkManager.SendPlayerAudio(IntroReadyMessage);
-        _sentIntroReady = true;
+        if (IsEncounter(fight) && _introStarted && !Main.Multiplayer.SteamSessionManager.IsHost &&
+            !BossNativePresentation.IsPlaying(fight.Boss))
+            BossReadiness.Check(fight, Common.BossReadyStage.Attacks);
     }
 
     internal static bool IsWaitingForIntroduction(BossFightManager fight) =>
         IsEncounter(fight) && fight.IsFightStarted && (!_introStarted ||
-        (Main.Multiplayer.SteamSessionManager.IsHost && !PartyReady(IntroReady)));
+        (Main.Multiplayer.SteamSessionManager.IsHost && !BossReadiness.Check(fight, Common.BossReadyStage.Attacks)));
 
     private static bool IsCombatPending(Isidora boss)
     {
@@ -346,7 +301,7 @@ internal static class IsidoraSync
                 FlameTargets[projectile] = fight.Boss.Target;
             else
                 FlameTargets.Remove(projectile);
-            EnemyProjectileSync.ObserveBossProjectile(owner, projectile);
+            UniversalProjectileSync.ObserveBossProjectile(owner, projectile);
         }
     }
 
@@ -382,8 +337,8 @@ internal static class IsidoraSync
 
             if (BossChoreographySync.IsAuthority(boss))
             {
-                EnemyProjectileSync.RetireNativeEffect(__result);
-                EnemyProjectileSync.ObserveNativeEffect(boss, __result, __0, fastParticles: true);
+                UniversalProjectileSync.RetireNativeEffect(__result);
+                UniversalProjectileSync.ObserveNativeEffect(boss, __result, __0, fastParticles: true, immediate: true);
             }
             else if (BossChoreographySync.IsReplica(boss) && !HiddenBlasts.ContainsKey(__result))
             {
@@ -431,12 +386,10 @@ internal static class IsidoraSync
     internal static void ClearRoom()
     {
         _fight = null;
-        _sentArenaReady = _sentIntroReady = _introStarted = false;
+        _introStarted = false;
         _deferredOpeningAttack = _openingAttackReleased = false;
         _audioPhase = 0;
         _applyingAudioPhase = false;
-        ArenaReady.Clear();
-        IntroReady.Clear();
         FlameTargets.Clear();
         RestoreBonfireAnimator();
         foreach (var renderers in HiddenBlasts.Values)

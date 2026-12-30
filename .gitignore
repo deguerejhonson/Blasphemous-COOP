@@ -401,14 +401,3 @@ FodyWeavers.xsd
 .build-profile/
 .dotnet-home/
 .nuget-packages/
-
-# Local archives, work files and generated shared library
-/work/
-/resources/data/Blasphemous.Multiplayer.Common.dll
-*.zip
-.env
-.env.*
-*.pfx
-*.p12
-*.key
-*.pem

@@ -21,13 +21,9 @@ internal static class CrisantaSync
     internal const string CampaignRoom = "D06Z01S25";
     internal const string BossRushRoom = "D22Z01S09";
     internal const string ReduxRushRoom = "D22Z01S19";
-    internal const string ReadyPrefix = "coop/crisanta/ready/";
     private const string NormalId = "BS16:crisanta";
     private const string ReduxId = "BS16:redux";
 
-    private const float ReadyRetryInterval = 1f;
-    private static readonly Dictionary<string, HashSet<string>> ReadyPlayers = new();
-    private static readonly Dictionary<string, float> NextReady = new();
     private static readonly HashSet<BossFightManager> LocalIntros = new();
     private static readonly Dictionary<BossFightManager, bool> PendingStarts = new();
     private static GraphOwner _pendingAttackTree;
@@ -45,20 +41,16 @@ internal static class CrisantaSync
 
     private struct Pose
     {
-        internal float Time;
         internal int Animation;
         internal float Phase;
         internal byte Visual;
     }
 
-    private static readonly Queue<Pose> Poses = new();
     private static Crisanta _replica;
     private static Animator _animator;
-    private static RemoteTransformSmoother _motion;
     private static bool _fireEvents;
     private static bool _applyRootMotion;
     private static bool _pausedTree;
-    private static float _receivedAt;
 
     internal static bool IsRoom(string scene) =>
         scene == CampaignRoom || scene == BossRushRoom || scene == ReduxRushRoom;
@@ -83,7 +75,7 @@ internal static class CrisantaSync
     }
 
     internal static bool HasSentCombatReady(BossFightManager fight) =>
-        fight?.Boss != null && NextReady.ContainsKey(BossSyncManager.GetBossId(fight.Boss));
+        BossReadiness.LocalCombatReady(fight);
 
     internal static bool CanReleaseCombat(BossFightManager fight)
     {
@@ -93,42 +85,12 @@ internal static class CrisantaSync
             BossNativePresentation.IsPlaying(boss))
             return false;
 
-        string id = BossSyncManager.GetBossId(boss);
-        var multiplayer = Main.Multiplayer;
-        var sync = multiplayer.BossSyncManager;
-        if (!multiplayer.SteamSessionManager.IsHost)
-        {
-            if (sync.HasHostCombatAuthorization(fight))
-                return true;
-            if (!NextReady.TryGetValue(id, out float retryAt) || Time.unscaledTime >= retryAt)
-            {
-                multiplayer.NetworkManager.SendPlayerAudio(ReadyPrefix + id);
-                if (!NextReady.ContainsKey(id))
-                    ModLog.Info($"[CoopDiag][Crisanta] Local presentation complete for {id}; waiting for host combat start");
-                NextReady[id] = Time.unscaledTime + ReadyRetryInterval;
-            }
-            return false;
-        }
-
-        ReadyPlayers.TryGetValue(id, out var ready);
-        bool partyReady = true;
-        foreach (var status in multiplayer.OtherPlayerManager.AllConnectedPlayers)
-        {
-            if (status == null || status.Team != multiplayer.PlayerTeam || status.Name == multiplayer.PlayerName)
-                continue;
-            bool dead = multiplayer.WorldResetManager.IsTeammateDead(status.Name);
-            if (status.CurrentScene != CurrentRoom || status.IsWatchingOtherRoom || dead)
-            {
-                ready?.Remove(status.Name);
-                if (!dead)
-                    partyReady = false;
-            }
-            else if (ready?.Contains(status.Name) != true)
-                partyReady = false;
-        }
-        if (partyReady)
-            sync.CommitNativeArena(fight);
-        return partyReady;
+        var mp = Main.Multiplayer;
+        bool ready = BossReadiness.Check(fight);
+        if (!mp.SteamSessionManager.IsHost)
+            return mp.BossSyncManager.HasHostCombatAuthorization(fight);
+        if (ready) mp.BossSyncManager.CommitNativeArena(fight);
+        return ready;
     }
 
     internal static bool InterceptFightStart(BossFightManager fight, bool showLifeBar)
@@ -242,23 +204,6 @@ internal static class CrisantaSync
         }
     }
 
-    internal static void ReceiveReady(string player, string id)
-    {
-        if (!InCoop || !Main.Multiplayer.SteamSessionManager.IsHost || (id != NormalId && id != ReduxId))
-            return;
-
-        var multiplayer = Main.Multiplayer;
-        var sender = multiplayer.OtherPlayerManager.FindConnectedPlayer(player);
-        if (sender == null || sender.Team != multiplayer.PlayerTeam || sender.CurrentScene != CurrentRoom ||
-            sender.IsWatchingOtherRoom)
-            return;
-
-        if (!ReadyPlayers.TryGetValue(id, out var ready))
-            ReadyPlayers.Add(id, ready = new HashSet<string>());
-        if (ready.Add(player))
-            ModLog.Info($"[CoopDiag][Crisanta] {player} reached the start of {id}");
-    }
-
     internal static bool IsDamageLocked(Enemy enemy) =>
         InCoop && enemy is Crisanta boss && FindFight(boss.IsCrisantaRedux)?.IsFightStarted != true;
 
@@ -298,7 +243,7 @@ internal static class CrisantaSync
     }
 
     internal static bool ApplyHostPose(Crisanta boss, Vector3 position, Quaternion rotation,
-        byte visual, int animation, float phase, float receivedAt)
+        byte visual, int animation, float phase)
     {
         if (!InCoop || boss == null || boss.Dead || !boss.gameObject.activeInHierarchy ||
             (visual & 2) == 0 || BossNativePresentation.IsPlaying(boss))
@@ -308,9 +253,6 @@ internal static class CrisantaSync
         {
             ClearReplica(resumeTree: true);
             _replica = boss;
-            _motion = boss.GetComponent<RemoteTransformSmoother>() ??
-                boss.gameObject.AddComponent<RemoteTransformSmoother>();
-            _motion.SetManualUpdate(true);
             _animator = boss.Animator;
             if (_animator != null)
             {
@@ -327,32 +269,8 @@ internal static class CrisantaSync
             ModLog.Info($"[CoopDiag][Crisanta] Playing host combat for {BossSyncManager.GetBossId(boss)}");
         }
 
-        if (_receivedAt != receivedAt)
-        {
-            _receivedAt = receivedAt;
-            bool reset = _motion.SetSnapshotTarget(position, rotation, boss.transform.localScale, localPosition: false,
-                sampleInterval: BossSyncManager.StateSendInterval, interpolationDelay: 0.08f,
-                snapDistance: 3f, receivedAt: receivedAt, extrapolate: false);
-            var pose = new Pose { Time = _motion.LatestSampleTime, Animation = animation, Phase = phase, Visual = visual };
-            if (reset)
-            {
-                Poses.Clear();
-                ApplyPose(boss, pose);
-            }
-            else
-            {
-                Poses.Enqueue(pose);
-                if (Poses.Count > 8)
-                    Poses.Dequeue();
-            }
-        }
-
-        _motion.Advance();
-        Pose? next = null;
-        while (Poses.Count > 0 && Poses.Peek().Time <= _motion.RenderTime)
-            next = Poses.Dequeue();
-        if (next.HasValue)
-            ApplyPose(boss, next.Value);
+        boss.transform.SetPositionAndRotation(position, rotation);
+        ApplyPose(boss, new Pose { Animation = animation, Phase = phase, Visual = visual });
         return true;
     }
 
@@ -362,8 +280,7 @@ internal static class CrisantaSync
         if (_animator != null && _animator.isActiveAndEnabled && _animator.runtimeAnimatorController != null &&
             pose.Animation != 0 && _animator.HasState(0, pose.Animation))
         {
-            _animator.Play(pose.Animation, 0, pose.Phase);
-            _animator.Update(0f);
+            BossPlayback.ApplyReplicaPhase(_animator, pose.Animation, pose.Phase);
         }
         if (boss.SpriteRenderer != null && (pose.Visual & 8) != 0)
         {
@@ -417,14 +334,12 @@ internal static class CrisantaSync
         {
             var owner = EnemyNativeEffects.FindOwner(__instance) as Crisanta ?? AttackOwner(__instance);
             if (IsAuthority(owner))
-                EnemyProjectileSync.ObserveNativeEffect(owner, __result, __0, fastParticles: true);
+                UniversalProjectileSync.ObserveNativeEffect(owner, __result, __0, fastParticles: true, immediate: true);
         }
     }
 
     internal static void ClearRoom()
     {
-        ReadyPlayers.Clear();
-        NextReady.Clear();
         LocalIntros.Clear();
         PendingStarts.Clear();
         _pendingAttackTree = null;
@@ -439,15 +354,10 @@ internal static class CrisantaSync
             _animator.fireEvents = _fireEvents;
             _animator.applyRootMotion = _applyRootMotion;
         }
-        if (_motion != null)
-            _motion.Stop();
         if (resumeTree && _pausedTree && _replica != null && !_replica.Dead && _replica.isActiveAndEnabled)
             _replica.Behaviour?.StartBehaviour();
         _animator = null;
-        _motion = null;
         _replica = null;
         _pausedTree = false;
-        _receivedAt = float.NegativeInfinity;
-        Poses.Clear();
     }
 }

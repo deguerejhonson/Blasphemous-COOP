@@ -186,7 +186,7 @@ internal static class BossChoreographySync
 
     internal static Entity DamageOwner(Entity source, GameObject hitObject)
     {
-        var owner = hitObject != null ? EnemyProjectileSync.CurrentOwner ?? EnemyProjectileSync.GetHitOwner(hitObject) : null;
+        var owner = hitObject != null ? UniversalProjectileSync.CurrentOwner ?? UniversalProjectileSync.GetHitOwner(hitObject) : null;
         if (owner is Enemy projectileOwner && (Covers(projectileOwner) || projectileOwner is Perpetua or PontiffSword or HomingBonfire))
             source = projectileOwner;
         source = FindPartOwner(hitObject) ?? source;

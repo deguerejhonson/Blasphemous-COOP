@@ -10,6 +10,7 @@ public enum RoomEncounterKind
 
 public static class RoomEncounter
 {
+    public const string ReadinessId = "@room-encounter";
     public const string StateMessage = "encounter";
     public const string RequestMessage = "encounter-request";
     public const string WaitMessage = "encounter-wait";

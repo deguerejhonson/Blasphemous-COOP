@@ -1,51 +1,45 @@
-﻿using Blasphemous.ModdingAPI;
-using System.Collections.Generic;
-using System.Linq;
+using Blasphemous.ModdingAPI;
 using UnityEngine;
 
 namespace Blasphemous.Multiplayer.Client.Ping;
 
 public class PingManager
 {
-    private readonly List<float> _delays = new(10);
+    private readonly float[] _samples = new float[10];
+    private int _count, _index;
+    private float _nextPing, _nextWarning;
+    public ushort AveragePing { get; private set; }
 
-    private float _currentInterval = 0;
-
-    public ushort AveragePing
+    internal void Reset()
     {
-        get
-        {
-            if (_delays.Count == 0)
-                return 0;
-
-            float average = _delays.Sum() / _delays.Count;
-            return (ushort)(average * 1000);
-        }
+        _count = _index = 0;
+        _nextPing = _nextWarning = 0;
+        AveragePing = 0;
     }
 
     public void ReceivePing(float time)
     {
-        float delay = Time.time - time;
-
-        _delays.Add(delay);
-        if (_delays.Count > MAX_DELAYS)
-            _delays.RemoveAt(0);
+        float now = Time.realtimeSinceStartup;
+        float elapsed = now - time;
+        if (elapsed < 0f || float.IsNaN(elapsed) || float.IsInfinity(elapsed)) return;
+        _samples[_index] = elapsed * 1000f;
+        _index = (_index + 1) % _samples.Length;
+        if (_count < _samples.Length) _count++;
+        float sum = 0;
+        for (int i = 0; i < _count; ++i) sum += _samples[i];
+        AveragePing = (ushort)Mathf.Clamp(sum / _count, 0f, ushort.MaxValue);
+        if (elapsed >= 0.5f && now >= _nextWarning)
+        {
+            _nextWarning = now + 5f;
+            ModLog.Warn($"[CoopPing] rtt={elapsed * 1000f:0}ms avg={AveragePing}ms frame={Time.unscaledDeltaTime * 1000f:0}ms");
+        }
     }
 
     public void OnUpdate()
     {
-        if (!Main.Multiplayer.NetworkManager.IsConnected)
-            return;
-
-        _currentInterval += Time.deltaTime;
-
-        if (_currentInterval >= SEND_INTERVAL)
-        {
-            _currentInterval = 0;
-            Main.Multiplayer.NetworkManager.SendPing(Time.time, AveragePing);
-        }
+        float now = Time.realtimeSinceStartup;
+        if (!Main.Multiplayer.NetworkManager.IsConnected || now < _nextPing) return;
+        _nextPing = now + 1f;
+        Main.Multiplayer.NetworkManager.SendPing(now, AveragePing);
     }
-
-    private const int MAX_DELAYS = 10;
-    private const float SEND_INTERVAL = 1;
 }

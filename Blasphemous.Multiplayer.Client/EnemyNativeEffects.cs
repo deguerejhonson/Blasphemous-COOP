@@ -6,6 +6,11 @@ using DG.Tweening;
 using FMOD.Studio;
 using Framework.FrameworkCore;
 using Framework.Managers;
+using AmanecidaBeamAttack = Gameplay.GameControllers.Bosses.Amanecidas.AmanecidaBeamAttack;
+using BejeweledDivineBeam = Gameplay.GameControllers.Bosses.BejeweledSaint.Attack.BejeweledDivineBeam;
+using BurntFaceBeamAttack = Gameplay.GameControllers.Bosses.BurntFace.Rosary.BurntFaceBeamAttack;
+using Gameplay.GameControllers.Bosses.Quirce.Attack;
+using SnakeBeamAttack = Gameplay.GameControllers.Bosses.Snake.SnakeBeamAttack;
 using Gameplay.GameControllers.Enemies.BellGhost;
 using Gameplay.GameControllers.Enemies.CowardTrapper.Attack;
 using Gameplay.GameControllers.Enemies.Framework.Attack;
@@ -66,6 +71,9 @@ internal static class EnemyNativeEffects
             {
                 if (method.IsAbstract || method.IsStatic || method.IsSpecialName || method.ContainsGenericParameters ||
                     method.GetMethodBody() == null)
+                    continue;
+                // Weapon.FixedUpdate only calls the empty OnFixedUpdate in this game.
+                if (type == typeof(Weapon) && method.Name == "FixedUpdate")
                     continue;
                 if ((animator && method.IsPublic && method.ReturnType == typeof(void)) ||
                     (attack && (method.Name == "Shoot" || method.Name == "SummonAreas" || method.Name == "InstantiateArea" ||
@@ -185,13 +193,37 @@ internal static class EnemyNativeEffects
     {
         if (component == null)
             return null;
+        // These pooled attacks set their own owner after reuse. Only bypass
+        // the normal search if that live owner and the spawn record agree.
+        // Projectiles may change owner on deflection and keep their own path.
+        if (component is Weapon weapon)
+        {
+            Entity nativeOwner = weapon switch
+            {
+                SnakeBeamAttack snake => snake.BeamAttackOwner,
+                BurntFaceBeamAttack face => face.BeamAttackOwner,
+                AmanecidaBeamAttack dawn => dawn.BeamAttackOwner,
+                BossSpawnedAreaAttack or BejeweledDivineBeam => weapon.WeaponOwner,
+                _ => null
+            };
+            if (nativeOwner is Enemy boss && boss != null)
+            {
+                bool known = DetachedOwners.TryGetValue(weapon.gameObject, out var registered) && registered == boss;
+#if COOP_DEBUG_TOOLS
+                if (weapon is BossSpawnedAreaAttack && boss is Gameplay.GameControllers.Bosses.ElderBrother.ElderBrother)
+                    WardenFlameTiming.OwnerLookup(known);
+#endif
+                if (known) return boss;
+            }
+        }
+
         var source = component as Enemy ?? (component as Trait)?.EntityOwner as Enemy ??
             (component is EntityAudio audio ? AudioOwner(audio) as Enemy : null) ??
-            component.GetComponentInParent<Enemy>() ?? EnemyProjectileSync.GetHitOwner(component.gameObject) as Enemy ??
+            component.GetComponentInParent<Enemy>() ?? UniversalProjectileSync.GetHitOwner(component.gameObject) as Enemy ??
             BossSync.BossChoreographySync.FindPartOwner(component.gameObject);
         if (source == null && component.GetComponentInParent<ProjectileWeapon>() is ProjectileWeapon projectile &&
             projectile != null)
-            source = EnemyProjectileSync.OwnerOf(projectile) as Enemy;
+            source = UniversalProjectileSync.OwnerOf(projectile) as Enemy;
         if (source != null)
             return source;
         return FindDetachedOwner(component.gameObject);
@@ -225,6 +257,7 @@ internal static class EnemyNativeEffects
 
     internal static void Observe(GameObject effect, GameObject prefab)
     {
+        UniversalProjectileSync.ObserveSecondary(effect, prefab);
         if (effect == null || _owner == null)
             return;
 
@@ -243,10 +276,10 @@ internal static class EnemyNativeEffects
                 DetachedOwners[effect] = _owner;
         }
         bool bossImpact = BossSync.BossNativeAttackEffects.IsObservedAreaImpact(_owner);
-        if ((EnemySync.IsAuthoritativeEnemy(_owner) || BossSync.CrisantaSync.IsAuthority(_owner) ||
-             BossSync.MelquiadesSync.IsAuthority(_owner) || bossImpact) &&
-            !EnemyProjectileSync.IsCapturingImpact)
-            EnemyProjectileSync.ObserveNativeEffect(_owner, effect, prefab, fastParticles: true, immediate: bossImpact);
+        bool bossEffect = bossImpact || BossSync.CrisantaSync.IsAuthority(_owner) ||
+            BossSync.MelquiadesSync.IsAuthority(_owner);
+        if ((bossEffect || EnemySync.IsAuthoritativeEnemy(_owner)) && !UniversalProjectileSync.IsCapturingImpact)
+            UniversalProjectileSync.ObserveNativeEffect(_owner, effect, prefab, fastParticles: true, immediate: bossEffect);
     }
 
     internal static void Retire(GameObject effect) => DetachedOwners.Remove(effect);
@@ -350,6 +383,7 @@ internal static class EnemyNativeEventStart
         }
         if (__instance.getDescription(out var description) != FMOD.RESULT.OK ||
             description.getPath(out string path) != FMOD.RESULT.OK ||
+            Players.NativeDefenseScope.OwnsSound(path) ||
             !IsShareablePath(path, enemy != null))
             return;
 
@@ -480,7 +514,7 @@ internal static class EnemyDeferredAudio
     private static TweenCallback Bind(TweenCallback callback, string sound)
     {
         var owner = EnemyNativeEffects.Owner;
-        string shotId = EnemyProjectileSync.CurrentImpactId;
+        string shotId = UniversalProjectileSync.CurrentImpactId;
         Vector3? swordPoint = SwordImpactSync.AudioPoint;
         var world = WorldNativeAudioSync.CaptureDelayed();
         bool worldScoped = WorldNativeAudioSync.HasContext(world);
@@ -488,7 +522,7 @@ internal static class EnemyDeferredAudio
             return callback;
 
         var emitter = EnemyNativeEffects.Emitter;
-        string explicitSound = EnemyProjectileSync.CurrentImpactSound == sound ? sound : null;
+        string explicitSound = UniversalProjectileSync.CurrentImpactSound == sound ? sound : null;
         int epoch = EnemyLoopAudioSync.RoomEpoch;
         return () =>
         {
@@ -520,13 +554,13 @@ internal static class EnemyDeferredAudio
 
     internal static bool TryRouteImpact(string path, Vector3 position)
     {
-        string shot = EnemyProjectileSync.CurrentImpactId ?? _shotId;
+        string shot = UniversalProjectileSync.CurrentImpactId ?? _shotId;
         if (shot == null)
             return false;
-        string explicitSound = EnemyProjectileSync.CurrentImpactSound ?? _explicitImpactSound;
+        string explicitSound = UniversalProjectileSync.CurrentImpactSound ?? _explicitImpactSound;
         if (path != explicitSound && (string.IsNullOrEmpty(explicitSound) ||
             !path.EndsWith("/" + explicitSound, StringComparison.OrdinalIgnoreCase)))
-            EnemyProjectileSync.SendImpactSound(shot, path, position);
+            UniversalProjectileSync.SendImpactSound(shot, path, position);
         return true;
     }
 }

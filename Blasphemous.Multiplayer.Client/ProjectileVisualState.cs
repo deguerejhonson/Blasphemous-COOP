@@ -77,7 +77,8 @@ internal sealed class ProjectileVisualState
                 continue;
             if (enabled)
                 ActivateBranch(renderer.transform);
-            renderer.enabled = enabled;
+            if (renderer.enabled != enabled)
+                renderer.enabled = enabled;
         }
 
         foreach (var emitter in _emitters)

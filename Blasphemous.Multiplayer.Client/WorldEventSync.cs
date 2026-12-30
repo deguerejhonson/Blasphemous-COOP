@@ -59,8 +59,10 @@ internal static class WorldEventSync
     {
         get
         {
+            if (!Connected) return false;
             foreach (var attempt in Attempts.Values)
-                if (attempt.Phase == WorldEvent.Waiting && (attempt.Requested || attempt.Readiness != null))
+                if (attempt.Phase == WorldEvent.Waiting && (attempt.Requested || attempt.Readiness != null) &&
+                    attempt.Machine != null && ReadyToStart(attempt))
                     return true;
             return false;
         }
@@ -149,7 +151,7 @@ internal static class WorldEventSync
 
         var attempt = GetAttempt(definition);
         if (attempt.Phase == WorldEvent.Waiting && Bind(attempt) && ReadyToStart(attempt) &&
-            NearEntrance(attempt, player.transform.position))
+            BossSyncManager.IsAtArenaEntrance(CreateEntrance(attempt), player.transform.position, player.ArenaBody))
             PrepareReadiness(attempt);
     }
 
@@ -463,24 +465,18 @@ internal static class WorldEventSync
         if (attempt.Readiness != null)
             return;
 
-        attempt.Readiness = new BossSyncManager.ArenaReadiness
-        {
-            Entrance = attempt.Anchor.position,
-            WholeRoom = attempt.Definition.GatherInRoom
-        };
-        var trigger = attempt.Definition.IsBell ? null : attempt.Machine.GetComponent<Collider2D>();
-        if (trigger != null && trigger.isTrigger)
-            attempt.Readiness.RequiredTrigger = trigger;
+        attempt.Readiness = CreateEntrance(attempt);
     }
 
-    private static bool NearEntrance(Attempt attempt, Vector2 point)
+    private static BossSyncManager.ArenaReadiness CreateEntrance(Attempt attempt)
     {
-        if (attempt.Definition.GatherInRoom)
-            return true;
         var trigger = attempt.Definition.IsBell ? null : attempt.Machine.GetComponent<Collider2D>();
-        if (trigger != null && trigger.isTrigger)
-            return trigger.OverlapPoint(point) || trigger.OverlapPoint(point + Vector2.up * 0.55f);
-        return (point - (Vector2)attempt.Anchor.position).sqrMagnitude <= 49f;
+        return new BossSyncManager.ArenaReadiness
+        {
+            Entrance = attempt.Anchor.position,
+            WholeRoom = attempt.Definition.GatherInRoom,
+            RequiredTrigger = trigger != null && trigger.isTrigger ? trigger : null
+        };
     }
 
     private static void Replay(Attempt attempt, string state)

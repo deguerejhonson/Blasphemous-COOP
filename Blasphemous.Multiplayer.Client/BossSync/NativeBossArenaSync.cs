@@ -39,7 +39,7 @@ internal static class NativeBossArenaSync
         MelquiadesSync.IsEncounter(fight) || EsdrasSync.IsEncounter(fight) || IsidoraSync.IsEncounter(fight) ||
         PontiffSync.IsEncounter(fight);
 
-    private static bool CanReleaseIntroCombat(BossFightManager fight) =>
+    internal static bool CanReleaseIntroCombat(BossFightManager fight) =>
         EsdrasSync.CanReleaseCombat(fight) && IsidoraSync.CanReleaseCombat(fight) &&
         PontiffSync.CanReleaseCombat(fight) && AmanecidaSync.CanReleaseCombat(fight);
 
@@ -48,6 +48,7 @@ internal static class NativeBossArenaSync
         or Protocol.ThreeAnguishesBossRushRoom or Protocol.ExpositoBossRushRoom;
     internal static bool TenPiedadCombatReady { get; private set; }
     private static readonly Dictionary<Fsm, HeldTransition> Held = new();
+    internal static bool HasHeldTransition => Held.Count != 0;
     private static readonly Dictionary<Fsm, BossFightManager> Owners = new();
     private static readonly HashSet<Fsm> FightingMachines = new();
     private static readonly HashSet<FsmState> PlayedPresentations = new();
@@ -86,7 +87,7 @@ internal static class NativeBossArenaSync
             }
             if (IsTenPiedadControlsState(pending.State))
             {
-                if (!TenPiedadSync.CanStartCombat())
+                if (!TenPiedadSync.CanStartCombat(pending.Fight))
                     continue;
             }
             else if (IsCrisantaCombat(fsm, pending.State))
@@ -135,7 +136,7 @@ internal static class NativeBossArenaSync
             }
             if (IsTenPiedadControlsState(__0))
             {
-                if (!TenPiedadSync.CanStartCombat())
+                if (!TenPiedadSync.CanStartCombat(fight))
                     return HoldTransition(__instance, __0, fight, ref ___switchToState);
                 Held.Remove(__instance);
                 return true;

@@ -132,7 +132,7 @@ internal static class BossNativeAttackEffects
         if (effect == null || owner is not (Quirce or Amanecidas) || !SharedCombat(owner))
             return;
         if (BossChoreographySync.IsAuthority(owner))
-            EnemyProjectileSync.ObserveNativeEffect(owner, effect, prefab, fastParticles: true, immediate: true);
+            UniversalProjectileSync.ObserveNativeEffect(owner, effect, prefab, fastParticles: true, immediate: true);
         else if (BossChoreographySync.IsReplica(owner))
             Mark(effect, hide: true, nativeCopy: false, needsEnemySync: true);
     }
@@ -159,7 +159,7 @@ internal static class BossNativeAttackEffects
             Protocol.NativeBossAttackEffectPrefix + "{0}/{1}/{2}/{3:R}/{4:R}/{5:R}/{6:R}/{7:R}",
             Room, id, effect, point.x, point.y, point.z, pose.eulerAngles.z, range);
         if (Encoding.UTF8.GetByteCount(packet) <= byte.MaxValue)
-            Main.Multiplayer.NetworkManager.SendPlayerAudio(packet);
+            BossPlayback.SendEffect(packet);
     }
 
     internal static void Receive(string message)
@@ -371,8 +371,14 @@ internal static class BossNativeAttackEffects
     [HarmonyPatch(typeof(BossAreaSummonAttack), "InstantiateArea")]
     private static class SummonedArea
     {
-        private static void Postfix(BossAreaSummonAttack __instance, GameObject __0, GameObject __result) =>
+        private static void Postfix(BossAreaSummonAttack __instance, GameObject __0, GameObject __result)
+        {
+            // This observer only replicates Quirce and Amanecida attacks.
+            // The Warden's native coroutine already creates every flame locally.
+            if (__instance.EntityOwner is Gameplay.GameControllers.Bosses.ElderBrother.ElderBrother)
+                return;
             Observe(GetAttackOwner(__instance), __result, __0);
+        }
     }
 
     [HarmonyPatch(typeof(BossInstantProjectileAttack), nameof(BossInstantProjectileAttack.Shoot),
@@ -528,7 +534,7 @@ internal static class BossNativeAttackEffects
             if (__instance.GetComponentInParent<BossNativeEffectReplica>()?.SuppressDamage == true)
                 return false;
 
-            var owner = EnemyProjectileSync.GetEffectOwner(__instance.gameObject);
+            var owner = UniversalProjectileSync.GetEffectOwner(__instance.gameObject);
             if (owner is (Quirce or Amanecidas) && BossChoreographySync.IsAuthority(owner))
                 _areaImpactOwner = owner;
             return true;
@@ -596,7 +602,7 @@ internal sealed class BossNativeEffectReplica : MonoBehaviour
         }
         if (_colliders != null)
             foreach (var collider in _colliders)
-                if (collider != null)
+                if (collider != null && collider.enabled)
                     collider.enabled = false;
         _visibility.Hide();
     }

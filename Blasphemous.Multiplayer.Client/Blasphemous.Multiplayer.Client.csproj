@@ -19,6 +19,13 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(CoopDebugTools)' == 'true'">
+    <DefineConstants>$(DefineConstants);COOP_DEBUG_TOOLS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CoopDebugTools)' != 'true'">
+    <Compile Remove="DebugMapTeleport.cs;DebugPenitentHitKill.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Blasphemous.CheatConsole" Version="1.1.0" />
     <PackageReference Include="Blasphemous.GameLibs" Version="4.0.67" />
@@ -65,13 +72,14 @@
 
     <!-- Get export directories -->
     <PropertyGroup>
+      <DevFolder>C:\Program Files (x86)\Steam\steamapps\common\Blasphemous\Modding\</DevFolder>
       <PublishFolder>$(SolutionDir)\publish\$(TargetName)</PublishFolder>
     </PropertyGroup>
 
     <!-- Export to dev folder -->
     <!-- Deploy to a live game install only when explicitly requested. -->
-    <Copy SourceFiles="@(Resources)" DestinationFolder="$(DevFolder)\%(RecursiveDir)" SkipUnchangedFiles="true" Condition="'$(DeployToGame)' == 'true' and '$(DevFolder)' != ''" />
-    <Copy SourceFiles="@(PluginDll)" DestinationFolder="$(DevFolder)\plugins" SkipUnchangedFiles="true" Condition="'$(DeployToGame)' == 'true' and '$(DevFolder)' != ''" />
+    <Copy SourceFiles="@(Resources)" DestinationFolder="$(DevFolder)\%(RecursiveDir)" SkipUnchangedFiles="true" Condition="'$(DeployToGame)' == 'true'" />
+    <Copy SourceFiles="@(PluginDll)" DestinationFolder="$(DevFolder)\plugins" SkipUnchangedFiles="true" Condition="'$(DeployToGame)' == 'true'" />
 
     <!-- Export to publish folder -->
     <RemoveDir Directories="$(PublishFolder)" />

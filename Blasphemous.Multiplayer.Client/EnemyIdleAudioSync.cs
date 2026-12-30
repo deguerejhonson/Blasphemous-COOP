@@ -122,6 +122,9 @@ internal static class EnemyIdleAudioSync
             return;
 
         RememberOneShot(audio, instance);
+#if COOP_DEBUG_TOOLS
+        ModLog.Info($"[CoopDiag][Enemy idle audio] Recovered native cue for {enemy.name} in {idleState}");
+#endif
     }
 
     private static ref EventInstance GetIdleInstance(EntityAudio audio)

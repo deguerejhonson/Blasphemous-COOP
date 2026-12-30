@@ -363,6 +363,10 @@ namespace Blasphemous.Multiplayer.Client.Map
                 if (!cell.IgnoredForMapPercentage)
                     explored++;
 
+#if COOP_DEBUG_TOOLS
+            if (DebugMapTeleport.Enabled && map.DEBUG_GetCurrentMap()?.Cells is List<CellData> allCells)
+                cells = allCells;
+#endif
             var secrets = map.GetAllRevealSecretsCells();
             var marks = map.GetAllMarks();
             var localCell = map.GetPlayerCell();
@@ -399,6 +403,9 @@ namespace Blasphemous.Multiplayer.Client.Map
                 if (marksVisible.HasValue)
                     renderer.SetVisibleMarks(marksVisible.Value);
             }
+#if COOP_DEBUG_TOOLS
+            DebugMapTeleport.RefreshSelection(widget, CurrentRenderer?.GetValue(widget) as MapRenderer);
+#endif
         }
 
         internal void RestoreCellColors()
@@ -447,22 +454,26 @@ namespace Blasphemous.Multiplayer.Client.Map
                 return;
             if (multiplayer?.NetworkManager.IsConnected != true)
             {
+                display.Trace("No connection");
                 return;
             }
             if (!multiplayer.config.showPlayersOnMap || MapEnabled?.GetValue(widget) is false)
             {
+                display.Trace(!multiplayer.config.showPlayersOnMap ? "Player display disabled" : "Native map disabled");
                 return;
             }
 
             MapRenderer renderer = GetActiveMapRenderer(widget);
             if (renderer == null)
             {
+                display.Trace("No active map renderer");
                 return;
             }
 
             var canvas = renderer.Root.GetComponentInParent<Canvas>()?.rootCanvas;
             if (!(canvas?.transform is RectTransform canvasRect) || canvasRect.rect.width < 1f || canvasRect.rect.height < 1f)
             {
+                display.Trace("Invalid map Canvas");
                 return;
             }
 
@@ -481,16 +492,24 @@ namespace Blasphemous.Multiplayer.Client.Map
             }
             if (area.width < 1f || area.height < 1f)
             {
+                display.Trace("Map viewport outside Canvas");
                 return;
             }
             ReadMapHud(widget, renderer.Root, area, canvasRect);
 
             float scale = canvasRect.rect.height * (0.8f / 720f);
             var images = RenderedCells?.GetValue(renderer) as Dictionary<CellKey, Image>;
+#if COOP_DEBUG_TOOLS
+            var summary = display.SampleDiagnostics() ? new System.Text.StringBuilder() : null;
+            summary?.AppendFormat(CultureInfo.InvariantCulture, "Viewport {0:0}x{1:0} | ", area.width, area.height);
+#endif
             foreach (var player in multiplayer.OtherPlayerManager.AllConnectedPlayers)
             {
                 if (player.Team != multiplayer.PlayerTeam && !multiplayer.config.showOtherTeamOnMap)
                     continue;
+#if COOP_DEBUG_TOOLS
+                summary?.Append(player.Name).Append('=');
+#endif
                 CellKey cell = GetPlayerCell(player);
                 Vector2 direction = Vector2.zero;
                 Vector2? target = null;
@@ -506,6 +525,9 @@ namespace Blasphemous.Multiplayer.Client.Map
                         area.Overlaps(GetMapBounds(image.rectTransform, canvasRect)) &&
                         !mapHud.Exists(hud => hud.Contains(point)))
                     {
+#if COOP_DEBUG_TOOLS
+                        summary?.Append("cell visible | ");
+#endif
                         continue;
                     }
                     if (IsFinite(point.sqrMagnitude))
@@ -517,6 +539,9 @@ namespace Blasphemous.Multiplayer.Client.Map
                 if (!HasDirection(direction) &&
                     (!TryGetDirectionToPlayer(player, out direction) || !HasDirection(direction)))
                 {
+#if COOP_DEBUG_TOOLS
+                    summary?.Append("no direction | ");
+#endif
                     continue;
                 }
                 if (TryPlaceMapIndicator(direction, target, area, scale, out var center))
@@ -525,8 +550,22 @@ namespace Blasphemous.Multiplayer.Client.Map
                     if (target.HasValue && HasDirection(bearing))
                         direction = bearing;
                     display.Show(canvasRect, center, direction, player.NameColor, scale);
+#if COOP_DEBUG_TOOLS
+                    summary?.Append("placed | ");
+#endif
                 }
+#if COOP_DEBUG_TOOLS
+                else
+                    summary?.Append("viewport too small | ");
+#endif
             }
+#if COOP_DEBUG_TOOLS
+            if (summary != null)
+            {
+                display.AppendRenderDiagnostics(summary);
+                display.Trace(summary.ToString());
+            }
+#endif
         }
 
         private static bool HasDirection(Vector2 direction)

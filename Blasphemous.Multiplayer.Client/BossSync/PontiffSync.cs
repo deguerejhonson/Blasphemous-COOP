@@ -26,7 +26,6 @@ internal static class PontiffSync
     private const string GiantRushRoom = Protocol.PontiffGiantRushRoom;
     private const string SentinelRoom = Protocol.PontiffSentinelRoom;
     private const string PhaseExitState = "Give control back";
-    private static readonly HashSet<string> ReadyGuests = new();
     private static readonly Action<PontiffHuskBossBehaviour> LaunchSentinelAttack =
         AccessTools.MethodDelegate<Action<PontiffHuskBossBehaviour>>(
             AccessTools.DeclaredMethod(typeof(PontiffHuskBossBehaviour), "LaunchAutomaticAction"));
@@ -38,7 +37,6 @@ internal static class PontiffSync
     private static FsmState _previousExitState;
     private static bool _allowGiantIntro, _giantIntroRequested, _giantIntroStarted;
     private static bool _localReady, _combatStarted, _openAttackPending, _phaseExitAuthorized;
-    private static float _nextReady;
 
     private static string Room => Core.LevelManager?.currentLevel?.LevelName;
     internal static string EffectPrefix => Protocol.PontiffEffectPrefix + Room + "/";
@@ -62,7 +60,7 @@ internal static class PontiffSync
         if (_fight != null && _fight.gameObject.scene.isLoaded &&
             BreakableSyncManager.IsRoomLayer(Room, _fight.gameObject.scene.name))
             return _fight;
-        foreach (var fight in Resources.FindObjectsOfTypeAll<BossFightManager>())
+        foreach (var fight in BossSceneIndex.Fights(Room))
             if (fight != null && IsRoomBoss(fight.Boss) && fight.gameObject.scene.isLoaded &&
                 BreakableSyncManager.IsRoomLayer(Room, fight.gameObject.scene.name))
                 return _fight = fight;
@@ -102,42 +100,7 @@ internal static class PontiffSync
         if (!_localReady)
             return false;
 
-        if (!IsHost)
-        {
-            if (Time.unscaledTime >= _nextReady)
-            {
-                _nextReady = Time.unscaledTime + 1f;
-                Main.Multiplayer.NetworkManager.SendBossProximityReady(Room, BossSyncManager.GetBossId(fight.Boss), true);
-            }
-            return true;
-        }
-
-        var multiplayer = Main.Multiplayer;
-        foreach (var player in multiplayer.OtherPlayerManager.AllConnectedPlayers)
-        {
-            if (player == null || player.Team != multiplayer.PlayerTeam || multiplayer.WorldResetManager.IsTeammateDead(player.Name))
-                continue;
-            if (player.CurrentScene != Room || player.IsWatchingOtherRoom || !ReadyGuests.Contains(player.Name))
-                return false;
-        }
-        return true;
-    }
-
-    internal static void ReceiveReady(string playerName, string scene, string bossId, bool ready)
-    {
-        if (!InCoop || !IsHost || scene != Room || FindFight()?.Boss is not Enemy boss ||
-            BossSyncManager.GetBossId(boss) != bossId)
-            return;
-        var player = Main.Multiplayer.OtherPlayerManager.FindConnectedPlayer(playerName);
-        if (player == null || player.Team != Main.Multiplayer.PlayerTeam || player.CurrentScene != Room || player.IsWatchingOtherRoom)
-            return;
-        if (ready)
-        {
-            if (ReadyGuests.Add(playerName))
-                ModLog.Info($"[CoopDiag][Pontiff] {playerName} finished the presentation for {bossId}");
-        }
-        else
-            ReadyGuests.Remove(playerName);
+        return BossReadiness.Check(fight);
     }
 
     internal static void Update(BossFightManager fight)
@@ -373,7 +336,6 @@ internal static class PontiffSync
 
     internal static void ClearRoom()
     {
-        ReadyGuests.Clear();
         _fight = null;
         _pendingTree = null;
         _heldExit = null;
@@ -381,6 +343,5 @@ internal static class PontiffSync
         _previousExitState = null;
         _allowGiantIntro = _giantIntroRequested = _giantIntroStarted = false;
         _localReady = _combatStarted = _openAttackPending = _phaseExitAuthorized = false;
-        _nextReady = 0f;
     }
 }

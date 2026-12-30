@@ -53,7 +53,6 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync
 
         public bool ReceiveProgress(ProgressUpdate progress)
         {
-            ModLog.Info("Received new game progress: " + progress.Id);
             if (!progress.ShouldSyncProgress(Main.Multiplayer.config))
                 return false;
 

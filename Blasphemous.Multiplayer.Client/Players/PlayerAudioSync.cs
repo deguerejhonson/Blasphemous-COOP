@@ -43,6 +43,27 @@ namespace Blasphemous.Multiplayer.Client.Audio
         private const float HearingDistance = 8f;
         private const float EnemyHearingDistance = 18f;
         private static AudioListener _spatialAudioListener;
+        private static int _enemySpatialFrame = -1;
+        private static Camera _enemyCamera;
+        private static FMOD.ATTRIBUTES_3D _enemyListenerAttributes;
+        private static bool _hasEnemyListener;
+
+        private static void RefreshEnemySpatial()
+        {
+            if (_enemySpatialFrame == Time.frameCount)
+                return;
+
+            _enemySpatialFrame = Time.frameCount;
+            _enemyCamera = Camera.main;
+            if (_spatialAudioListener == null)
+                _spatialAudioListener = UnityEngine.Object.FindObjectOfType<AudioListener>();
+
+            Transform listener = _spatialAudioListener != null ? _spatialAudioListener.transform :
+                _enemyCamera != null ? _enemyCamera.transform : Core.Logic?.Penitent?.transform;
+            _hasEnemyListener = listener != null;
+            if (_hasEnemyListener)
+                _enemyListenerAttributes = FMODUnity.RuntimeUtils.To3DAttributes(listener);
+        }
 
         internal static void ApplySpatialAudio(EventInstance sound, Vector3 position, bool useViewport = true)
             => ApplySpatialAudio(sound, position, useViewport, FullVolumeDistance, HearingDistance);
@@ -52,14 +73,16 @@ namespace Blasphemous.Multiplayer.Client.Audio
             if (!sound.isValid())
                 return;
 
-            Camera camera = Camera.main;
+            RefreshEnemySpatial();
+            Camera camera = _enemyCamera;
             float volume = camera != null ? GetEnemyViewportVolume(camera, position) : 1f;
-            SetAtAudioListener(sound);
+            if (_hasEnemyListener)
+                sound.set3DAttributes(_enemyListenerAttributes);
             sound.setVolume(sourceVolume * volume);
             // Distance is a bank parameter on several calls and loops. It belongs to the listener.
             sound.setParameterValue("Distance", 1f - volume);
             if (camera != null)
-                sound.setParameterValue("Panning", FMODAudioManager.GetPanningValueByPosition(position));
+                sound.setParameterValue("Panning", Mathf.Clamp01(camera.WorldToViewportPoint(position).x));
         }
 
         internal static void ApplyLocalEnemyVolume(EventInstance sound, Vector3 position, float nativeVolume)
@@ -73,9 +96,10 @@ namespace Blasphemous.Multiplayer.Client.Audio
 
         internal static void ApplyEnemySpatialAudio(AudioSource sound, Vector3 position, float sourceVolume)
         {
-            Camera camera = Camera.main;
+            RefreshEnemySpatial();
+            Camera camera = _enemyCamera;
             sound.volume = sourceVolume * (camera != null ? GetEnemyViewportVolume(camera, position) : 1f);
-            sound.panStereo = camera != null ? 2f * FMODAudioManager.GetPanningValueByPosition(position) - 1f : 0f;
+            sound.panStereo = camera != null ? 2f * Mathf.Clamp01(camera.WorldToViewportPoint(position).x) - 1f : 0f;
         }
 
         private static float GetEnemyViewportVolume(Camera camera, Vector3 position)
@@ -249,21 +273,6 @@ namespace Blasphemous.Multiplayer.Client.Audio
 
             if (BossFinalHitVisuals.TryPlay(eventName))
                 return;
-            if (eventName == IsidoraSync.ArenaReadyMessage || eventName == IsidoraSync.IntroReadyMessage)
-            {
-                IsidoraSync.ReceiveReady(playerName, intro: eventName == IsidoraSync.IntroReadyMessage);
-                return;
-            }
-            if (eventName == EsdrasSync.ReadyMessage)
-            {
-                EsdrasSync.ReceiveReady(playerName);
-                return;
-            }
-            if (eventName.StartsWith(CrisantaSync.ReadyPrefix, StringComparison.Ordinal))
-            {
-                CrisantaSync.ReceiveReady(playerName, eventName.Substring(CrisantaSync.ReadyPrefix.Length));
-                return;
-            }
             if (eventName.StartsWith(Protocol.ExpositoGrabPrefix, StringComparison.Ordinal))
             {
                 ExpositoGrabSync.Receive(playerName, eventName);
@@ -271,7 +280,7 @@ namespace Blasphemous.Multiplayer.Client.Audio
             }
             if (eventName.StartsWith(Protocol.MelquiadesEffectPrefix, StringComparison.Ordinal))
             {
-                MelquiadesSync.ReceiveEffect(eventName);
+                BossPlayback.ReceiveEffect(eventName, MelquiadesSync.ReceiveEffect);
                 return;
             }
             if (eventName.StartsWith(Protocol.SierpesEffectPrefix, StringComparison.Ordinal))
@@ -281,13 +290,13 @@ namespace Blasphemous.Multiplayer.Client.Audio
             }
             if (eventName.StartsWith(Protocol.NativeBossAttackEffectPrefix, StringComparison.Ordinal))
             {
-                BossNativeAttackEffects.Receive(eventName);
+                BossPlayback.ReceiveEffect(eventName, BossNativeAttackEffects.Receive);
                 return;
             }
             if (eventName.StartsWith(Protocol.PontiffEffectPrefix, StringComparison.Ordinal))
             {
                 if (!PontiffSync.ReceivePhaseExit(playerName, eventName))
-                    PontiffEffects.Receive(eventName);
+                    BossPlayback.ReceiveEffect(eventName, PontiffEffects.Receive);
                 return;
             }
 
@@ -484,6 +493,17 @@ namespace Blasphemous.Multiplayer.Client.Audio
                 if (weaponMaterial.HasValue)
                     sound.setParameterValue("Dirt", weaponMaterial.Value);
                 PlaySpatialOneShot(sound, position);
+#if COOP_DEBUG_TOOLS
+                if (eventName.IndexOf("land", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    Camera camera = Camera.main;
+                    Vector3 viewport = camera != null ? camera.WorldToViewportPoint(position) : Vector3.zero;
+                    float volume = GetVolume(position, true, FullVolumeDistance, HearingDistance);
+                    ModLog.Info($"[CoopDiag][Movement audio] source=remote-penitent sender={playerName} event={eventName} " +
+                        $"emitter=VisualRoot position={position.ToString("F3")} root={player.transform.position.ToString("F3")} " +
+                        $"viewport={viewport.ToString("F3")} volume={volume:F3} surface=raw-event");
+                }
+#endif
                 if (_loggedPlayed.Add(eventName))
                     ModLog.Info($"[CoopAudio] Played '{eventName}' from {playerName}");
             }
@@ -518,6 +538,17 @@ namespace Blasphemous.Multiplayer.Client.Audio
                 // Platform footsteps follow the same screen-visibility rule as other emitters.
                 // The floor marker identifies their source but must not force distance-only falloff.
                 ApplySpatialAudio(sound, position);
+#if COOP_DEBUG_TOOLS
+                if (key != "PenitentFootStep")
+                {
+                    Camera camera = Camera.main;
+                    Vector3 viewport = camera != null ? camera.WorldToViewportPoint(position) : Vector3.zero;
+                    float volume = GetVolume(position, true, FullVolumeDistance, HearingDistance);
+                    ModLog.Info($"[CoopDiag][Movement audio] source=remote-penitent sender={playerName} event={key} " +
+                        $"emitter=VisualRoot position={position.ToString("F3")} root={player.transform.position.ToString("F3")} " +
+                        $"viewport={viewport.ToString("F3")} volume={volume:F3} surface={MovementAudio.DescribeSurface(surface)}");
+                }
+#endif
                 sound.start();
             }
             finally
@@ -751,7 +782,6 @@ namespace Blasphemous.Multiplayer.Client.Audio
             ["PlayLoadedChargedAttack"] = "LoadedChargedAttackEventKey",
             ["PlayReleaseChargedAttack"] = "ReleaseChargedAttackEventKey",
             ["PlayStartParry"] = "StartParryEventKey",
-            ["PlayParryHit"] = "ParryHitEventKey",
             ["PlayParryAttack"] = "ParryEventKey",
             ["PlaySimpleHitToEnemy"] = "=PenitentSimpleEnemyHit",
             ["PlayHeavyHitToEnemy"] = "=PenitentHeavyEnemyHit",
@@ -779,6 +809,8 @@ namespace Blasphemous.Multiplayer.Client.Audio
         {
             ["PlayDashSound"] = "coop/dash/start",
             ["StopDashSound"] = "coop/dash/stop",
+            ["PlayParryHit"] = "coop/parry/hit",
+            ["StopParryFx"] = "coop/parry/stop",
             ["UseFlask"] = "coop/flask/sound/start",
             ["StopUseFlask"] = "coop/flask/sound/stop",
             ["HealingExplosion"] = "coop/flask/burst",
@@ -809,6 +841,10 @@ namespace Blasphemous.Multiplayer.Client.Audio
 
             if (ActionEvents.TryGetValue(__originalMethod.Name, out string action))
             {
+                // PlayParryHit stops its previous instance internally. StartSound does
+                // the same on the receiver, so only forward independent stops.
+                if (__originalMethod.Name == "StopParryFx" && __state)
+                    return;
                 IsForwarding = true;
                 if (__originalMethod.Name != "PlayDashSound")
                     multiplayer.PlayerAudioSyncManager.Send(action);

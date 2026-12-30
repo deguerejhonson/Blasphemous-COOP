@@ -75,7 +75,6 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
     private static readonly Dictionary<GameObject, List<NativeFrame>> Native = new();
     private static readonly HashSet<GameObject> SkillObjects = new();
     private static readonly HashSet<SpriteRenderer> ObservedRenderers = new();
-    private static readonly Dictionary<string, Sprite> Sprites = new();
     private static readonly Dictionary<string, Material> Materials = new();
     private static readonly List<GameObject> Retired = new();
     private static readonly HashSet<BossAreaSummonAttack> MiriamPillars = new();
@@ -98,6 +97,10 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
     private OtherPlayerScript _trailPlayer;
     private Vector2? _previousTrailPosition;
     private int _trailPositionEpoch;
+#if COOP_DEBUG_TOOLS
+    private static readonly HashSet<uint> LoggedTrailCapture = new();
+    private readonly HashSet<uint> loggedTrailReplay = new();
+#endif
 
     internal static bool InNativeSkill => _scope > 0 && _creatingPool == 0 &&
         (_impactScope > 0 || EnemyNativeEffects.Owner == null) && CanSend;
@@ -267,6 +270,9 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
                     if (method.IsAbstract || method.IsStatic || method.GetMethodBody() == null)
                         continue;
                     var parameters = method.GetParameters();
+                    // Weapon.FixedUpdate only calls the empty OnFixedUpdate in this game.
+                    if (type == typeof(Weapon) && method.Name == "FixedUpdate")
+                        continue;
                     if ((parameters.Length == 0 &&
                          (method.Name == "Update" || method.Name == "FixedUpdate" || method.Name == "LateUpdate")) ||
                         (parameters.Length == 1 &&
@@ -280,7 +286,9 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
         private static void Prefix(Component __instance, out EffectScope __state)
         {
             __state = default;
-            if (!CanSend)
+            // An empty registry cannot own a pooled effect. Abilities can
+            // start a new cast even before their first visual exists.
+            if ((SkillObjects.Count == 0 && __instance is not Ability) || !CanSend)
                 return;
             bool owned = SkillObjects.Count > 0 && IsLocalAttackEffect(__instance.gameObject);
             bool casting = __instance is Ability ability &&
@@ -462,7 +470,7 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
             __state = default;
             if (effect == null)
                 return;
-            EnemyProjectileSync.RetireNativeEffect(effect);
+            UniversalProjectileSync.RetireNativeEffect(effect);
             EnemyNativeEffects.Retire(effect);
             RetireEffect(effect);
             if (InNativeSkill)
@@ -480,7 +488,7 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
     private static void OnNativeEffectSpawned(GameObject __0, PoolManager.ObjectInstance __result)
     {
         var effect = __result?.GameObject;
-        if (effect == null)
+        if (effect == null || NativeDefenseScope.RelaySpawn(__0, effect))
             return;
         if (!InNativeSkill)
         {
@@ -585,6 +593,8 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
         {
             if (SierpesSync.IsSharedOrbTrail(__instance))
                 SierpesSync.SendTrail(__instance, __0, tint.a, __instance.AlphaStep);
+            else
+                UniversalProjectileSync.ObserveProjectileTrail(__instance, __0, tint.a, __instance.AlphaStep);
             return;
         }
 
@@ -594,6 +604,12 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
         if (Core.Logic?.Penitent is Penitent penitent)
             sample = AttachTrailOrigin(sample, route.Length - 1, penitent.transform.position);
         Send(sample);
+#if COOP_DEBUG_TOOLS
+        Color32 rgb = tint;
+        uint key = (uint)rgb.r << 16 | (uint)rgb.g << 8 | rgb.b;
+        if (LoggedTrailCapture.Add(key))
+            Blasphemous.ModdingAPI.ModLog.Info($"[CoopDiag][Trail] Captured native trail {key:X6} {DescribeTrail(__0)}");
+#endif
     }
 
     private static string AttachTrailOrigin(string sample, int separator, Vector2 origin)
@@ -701,9 +717,12 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
         SkillObjects.Clear();
         ObservedRenderers.Clear();
         PenitentZambraSync.ClearRoom();
+#if COOP_DEBUG_TOOLS
+        LoggedTrailCapture.Clear();
+#endif
         _activeLungeSlash = null;
         MiriamPillars.Clear();
-        Sprites.Clear();
+        VfxSpriteIndex.Clear();
         Materials.Clear();
         NativeCoroutineStep.Clear();
         Retired.Clear();
@@ -953,7 +972,7 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
             return;
 
         bool trail = trailFade > 0f;
-        var sprite = FindAsset(values[12], Sprites, ref _nextSpriteLookup, candidate => candidate.name);
+        var sprite = VfxSpriteIndex.ResolveEncoded(values[12], ref _nextSpriteLookup, 0.4f);
         if (sprite == null && trail && player != null)
             sprite = player.CharacterRenderer?.sprite;
         if (sprite == null)
@@ -1006,6 +1025,10 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
         renderer.color = color;
         renderer.sortingLayerID = layer;
         renderer.sortingOrder = order;
+#if COOP_DEBUG_TOOLS
+        if (trail && loggedTrailReplay.Add(rgba >> 8))
+            Blasphemous.ModdingAPI.ModLog.Info($"[CoopDiag][Trail] Replayed trail {rgba >> 8:X6} from {player?.PlayerName ?? gameObject.name} wait={trailWait * 1000f:0}ms {DescribeTrail(renderer)}");
+#endif
     }
 
     private Material GetTrailMaterial(Material template, Texture2D palette)
@@ -1025,6 +1048,14 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
         return material;
     }
 
+#if COOP_DEBUG_TOOLS
+    private static string DescribeTrail(SpriteRenderer renderer)
+    {
+        var sprite = renderer.sprite;
+        return $"sprite={sprite.name} atlas={sprite.texture?.name} splitAlpha={sprite.associatedAlphaSplitTexture != null} " +
+            $"shader={renderer.sharedMaterial?.shader?.name}";
+    }
+#endif
 
     private static string EncodeAsset(string value) =>
         Convert.ToBase64String(Encoding.UTF8.GetBytes(value)).Replace('/', '_');

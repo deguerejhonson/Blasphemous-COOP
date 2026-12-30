@@ -31,7 +31,12 @@ namespace Blasphemous.Multiplayer.Client.BossSync
         private readonly HashSet<string> _receivedBossBlockSignals = new();
         private readonly Dictionary<string, PendingBossIntro> _pendingBossIntros = new();
         private readonly Dictionary<string, PendingHostIntro> _pendingHostIntros = new();
-        private readonly Dictionary<string, BossFightManager> _pendingHostFightStarts = new();
+        private sealed class HeldNativeStart
+        {
+            internal BossFightManager Fight;
+            internal bool ShowLifeBar;
+        }
+        private readonly Dictionary<string, HeldNativeStart> _heldNativeStarts = new();
         private readonly Dictionary<string, string> _nativePresentationTokens = new();
         private readonly HashSet<string> _guestNativePresentations = new();
         private readonly Dictionary<string, string> _pendingNativePresentations = new();
@@ -48,10 +53,10 @@ namespace Blasphemous.Multiplayer.Client.BossSync
         private readonly HashSet<string> _hostAuthorizedGuestFights = new();
         private readonly HashSet<string> _pendingGuestFightStarts = new();
         private readonly Dictionary<string, float> _pendingBossRequests = new();
-        private readonly Dictionary<string, BossState> _remoteStates = new();
         private readonly Dictionary<string, Queue<PendingDamage>> _pendingChoreographyDamage = new();
         private readonly Dictionary<string, BossTargetCycle> _bossTargetCycles = new();
-        private readonly HashSet<string> _loggedBossAttackMasks = new();
+        private readonly List<AttackArea> _childAttackAreas = new();
+        private readonly List<BossPlayerAwareness> _bossAwareness = new();
         private bool _applyingRemoteDamage;
         private bool _applyingRemoteFightStart;
         private bool _applyingIncomingBossHit;
@@ -86,6 +91,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             BossFightManager fight = FindFight(scene, id);
             if (fight == null || !fight.IsFightStarted) return true;
             if (!Main.Multiplayer.SteamSessionManager.IsHost) return false;
+            WardenJumpSync.Begin(scene, id, behaviour, action, host: true);
             Main.Multiplayer.NetworkManager.SendElderAction(scene, id, (byte)action, option);
             ModLog.Info($"Elder action sent: {action}");
             return true;
@@ -101,7 +107,14 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             try
             {
                 _playingHostAction = true;
+#if COOP_DEBUG_TOOLS
+                long launchStart = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
+                WardenJumpSync.Begin(scene, id, boss.Behaviour, action, host: false);
                 boss.Behaviour.LaunchAction(action, option);
+#if COOP_DEBUG_TOOLS
+                CoopFrameTiming.WatchElder(action.ToString(), launchStart);
+#endif
                 ModLog.Info($"Elder action replayed: {action}");
             }
             finally { _playingHostAction = false; }
@@ -109,6 +122,9 @@ namespace Blasphemous.Multiplayer.Client.BossSync
 
         public bool IsApplyingRemoteDamage => _applyingRemoteDamage;
         public bool HasActiveHostBossFight => _hostHasActiveBossFight;
+
+        internal bool HasHeldTransition => NativeBossArenaSync.HasHeldTransition ||
+            _pendingHostIntros.Count != 0 || _heldNativeStarts.Count != 0 || _pendingBossIntros.Count != 0;
 
         public bool HasStartedBossPresentationInCurrentScene
         {
@@ -140,8 +156,9 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             get
             {
                 string scene = GetCurrentScene();
-                foreach (BossFightManager fight in UnityEngine.Object.FindObjectsOfType<BossFightManager>())
+                foreach (BossFightManager fight in BossSceneIndex.Fights(GetCurrentScene()))
                 {
+                    if (fight == null || !fight.gameObject.activeInHierarchy) continue;
                     Enemy boss = fight != null ? fight.Boss : null;
                     if (boss != null && IsFightInRoom(fight, scene) && fight.IsFightStarted &&
                         !boss.Dead && boss.CurrentLife > 0)
@@ -174,8 +191,6 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             {
                 if (!CanStartArena(fight))
                 {
-                    Main.Multiplayer.NotificationManager.DisplayBossWaitNotification(
-                        "Waiting for other players");
                     ModLog.Info($"Held host BossBlock for boss {bossId} until the party enters {scene}");
                     return false;
                 }
@@ -194,8 +209,6 @@ namespace Blasphemous.Multiplayer.Client.BossSync
 
             if (!_receivedBossBlockSignals.Contains(key))
             {
-                Main.Multiplayer.NotificationManager.DisplayBossWaitNotification(
-                    "Waiting for the host to synchronize");
                 if (!_hostAuthorizedGuestFights.Contains(key))
                     RequestHostStart(key, scene, bossId);
             }
@@ -247,8 +260,9 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             if (entity == null || !Main.Multiplayer.NetworkManager.IsConnected)
                 return false;
 
-            foreach (BossFightManager fight in UnityEngine.Object.FindObjectsOfType<BossFightManager>())
+            foreach (BossFightManager fight in BossSceneIndex.Fights(GetCurrentScene()))
             {
+                if (fight == null || !fight.gameObject.activeInHierarchy) continue;
                 if (IsFightInRoom(fight, GetCurrentScene()) && fight.Boss == entity)
                     return true;
             }
@@ -264,11 +278,13 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             if (string.IsNullOrEmpty(scene))
                 return;
 
-            BossFightManager[] fights = UnityEngine.Object.FindObjectsOfType<BossFightManager>();
+            BossPlayback.Tick();
+            BossFightManager[] fights = BossSceneIndex.Fights(scene);
             bool hostHasActiveBossFight = false;
             foreach (BossFightManager fight in fights)
             {
-                Enemy boss = fight != null ? fight.Boss : null;
+                if (fight == null || !fight.gameObject.activeInHierarchy) continue;
+                Enemy boss = fight.Boss;
                 if (boss == null || !IsFightInRoom(fight, scene))
                     continue;
 
@@ -364,8 +380,9 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             }
 
             if (Main.Multiplayer.SteamSessionManager.IsHost && Time.unscaledTime >= _nextStateSendTime)
-                _nextStateSendTime = Time.unscaledTime + StateSendInterval;
+                _nextStateSendTime = BossPlayback.NextCapture(_nextStateSendTime, Time.unscaledTime, StateSendInterval);
 
+            BossReadiness.UpdatePending();
             NativeBossArenaSync.UpdatePending();
             BossNativeAttackEffects.UpdatePending();
             CrisantaSync.UpdatePendingStarts();
@@ -375,19 +392,20 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             {
                 RetryBossPresentations(scene);
                 CrisantaEndingSync.Update();
-                if (_remoteStates.Count > 0 || _pendingBossRequests.Count > 0 || _pendingGuestFightStarts.Count > 0)
-                    ApplyRemoteStates(scene, Resources.FindObjectsOfTypeAll<BossFightManager>());
+                if (BossPlayback.Count > 0 || _pendingBossRequests.Count > 0 || _pendingGuestFightStarts.Count > 0)
+                    ApplyRemoteStates(scene, BossSceneIndex.Fights(scene));
             }
             else
             {
                 ProcessPendingHostIntros(scene);
-                ProcessPendingHostFightStarts(scene);
             }
+            ProcessHeldNativeStarts(scene);
             MelquiadesSync.UpdateEffects();
         }
 
         public void ResetForSceneChange()
         {
+            BossSceneIndex.Reset();
             _hostHasActiveBossFight = false;
             _announcedFights.Clear();
             _announcedIntros.Clear();
@@ -396,7 +414,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             _receivedBossBlockSignals.Clear();
             _pendingBossIntros.Clear();
             _pendingHostIntros.Clear();
-            _pendingHostFightStarts.Clear();
+            _heldNativeStarts.Clear();
             _nativePresentationTokens.Clear();
             _guestNativePresentations.Clear();
             _pendingNativePresentations.Clear();
@@ -405,6 +423,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             _replayedArenaStarts.Clear();
             _arenaReadiness.Clear();
             _committedNativeArenas.Clear();
+            BossReadiness.ClearRoom();
             NativeBossArenaSync.ClearRoom();
             BossNativePresentation.ClearRoom();
             AmanecidaSync.ClearRoom();
@@ -417,11 +436,12 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             _hostIntroTriggers.Clear();
             _hostAuthorizedGuestFights.Clear();
             _guestCombatWaitSince.Clear();
+            WardenJumpSync.Clear();
             _guestWardenIntroReleased = false;
             _nextIntroRecovery = 0;
             _pendingGuestFightStarts.Clear();
             _pendingBossRequests.Clear();
-            _remoteStates.Clear();
+            BossPlayback.Reset();
             _pendingChoreographyDamage.Clear();
             CrisantaSync.ClearRoom();
             MelquiadesSync.ClearRoom();
@@ -431,7 +451,8 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             IsidoraSync.ClearRoom();
             CrisantaEndingSync.ClearRoom();
             _bossTargetCycles.Clear();
-            _loggedBossAttackMasks.Clear();
+            _childAttackAreas.Clear();
+            _bossAwareness.Clear();
             _nextStateSendTime = 0;
         }
 
@@ -703,8 +724,6 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 }
 
                 _pendingHostIntros[bossKey] = new PendingHostIntro(introComponent, method, triggerId, bossId, scene);
-                Main.Multiplayer.NotificationManager.DisplayBossWaitNotification(
-                    "Waiting for other players");
                 ModLog.Info($"Held host intro for boss {bossId} until the party enters {scene}");
                 return false;
             }
@@ -763,7 +782,11 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 _arenaReadiness.Add(key, readiness);
             }
 
-            return PartyIsAtArena(scene, readiness);
+            bool gathered = PartyIsAtArena(scene, readiness);
+            // Ask while the group is inside, in parallel with the stability interval.
+            bool confirmed = readiness.ReadySince < 0f ||
+                BossReadiness.Check(fight, BossReadyStage.Entrance);
+            return gathered && confirmed;
         }
 
         internal void SetNativeArenaEntrance(BossFightManager fight, Collider2D trigger, Rect? gatherArea = null,
@@ -785,6 +808,19 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             }
         }
 
+        // PlayMaker may disable its one-shot trigger before the held state resumes.
+        // Keep the actual footprint of an axis-aligned box for this attempt only.
+        private static Rect? CaptureEntranceBox(Collider2D trigger)
+        {
+            if (trigger is not BoxCollider2D box || Mathf.Abs(box.transform.up.y) <= 0.9999f)
+                return null;
+            Vector2 center = box.transform.TransformPoint(box.offset);
+            Vector2 scale = box.transform.lossyScale;
+            Vector2 size = new Vector2(Mathf.Abs(scale.x * box.size.x), Mathf.Abs(scale.y * box.size.y));
+            if (size.x <= 0f || size.y <= 0f) return null;
+            return new Rect(center.x - size.x * 0.5f, center.y - size.y * 0.5f, size.x, size.y);
+        }
+
         internal void CommitNativeArena(BossFightManager fight)
         {
             if (_committedNativeArenas.Add(fight))
@@ -795,62 +831,111 @@ namespace Blasphemous.Multiplayer.Client.BossSync
 
         internal static bool PartyIsAtArena(string scene, ArenaReadiness readiness)
         {
+            var mp = Main.Multiplayer;
             var local = Core.Logic?.Penitent;
-            if (!Main.Multiplayer.CurrentlyInLevel || local == null || local.Dead)
-            {
-                readiness.ReadySince = -1f;
-                return false;
-            }
+            if (!mp.CurrentlyInLevel || local == null || local.Dead || Core.LevelManager.InsideChangeLevel)
+                return readiness.Wait(scene, mp.PlayerName, "local-loading-or-dead");
 
-            bool ready = readiness.WholeRoom || IsAtArenaEntrance(readiness, local.transform.position);
             bool hasParty = false;
-            foreach (var status in Main.Multiplayer.OtherPlayerManager.AllConnectedPlayers)
+            bool localInside = readiness.WholeRoom || IsAtArenaEntrance(readiness, local.transform.position,
+                local.DamageArea?.DamageAreaCollider?.bounds ?? default);
+            foreach (var status in mp.OtherPlayerManager.AllConnectedPlayers)
             {
-                if (status == null || status.Team != Main.Multiplayer.PlayerTeam)
+                if (status == null || status.Team != mp.PlayerTeam || status.Name == mp.PlayerName)
                     continue;
                 hasParty = true;
-                var avatar = status.CurrentScene == scene && !status.IsWatchingOtherRoom
-                    ? Main.Multiplayer.OtherPlayerManager.FindActivePlayer(status.Name) : null;
-                if (avatar == null || avatar.IsDead || (!readiness.WholeRoom && !IsAtArenaEntrance(readiness, avatar.transform.position)))
-                    ready = false;
+                if (!localInside) return readiness.Wait(scene, mp.PlayerName, "outside-trigger");
+                if (status.CurrentScene != scene) return readiness.Wait(scene, status.Name, "other-room");
+                if (status.IsWatchingOtherRoom) return readiness.Wait(scene, status.Name, "spectating");
+                var avatar = mp.OtherPlayerManager.FindActivePlayer(status.Name, logMissing: false);
+                if (avatar == null) return readiness.Wait(scene, status.Name, "avatar-missing");
+                if (avatar.IsDead) return readiness.Wait(scene, status.Name, "dead");
+                if (!readiness.WholeRoom && !IsAtArenaEntrance(readiness, avatar.transform.position, avatar.ArenaBody))
+                    return readiness.Wait(scene, status.Name, "outside-trigger");
             }
-            if (!hasParty)
-                return true;
-            if (!ready)
-            {
-                readiness.ReadySince = -1f;
-                return false;
-            }
+            if (!hasParty) return true;
             if (readiness.ReadySince < 0f)
+            {
                 readiness.ReadySince = Time.unscaledTime;
+                readiness.LastReason = null;
+            }
             return Time.unscaledTime - readiness.ReadySince >= ArenaGatherSeconds;
         }
 
-        private static bool IsAtArenaEntrance(ArenaReadiness readiness, Vector2 position)
+        internal static bool IsAtArenaEntrance(ArenaReadiness readiness, Vector2 position, Bounds body)
         {
-            Vector2 body = position + Vector2.up * 0.55f;
-            if (readiness.GatherArea is Rect areaBounds)
-                return areaBounds.Contains(position) || areaBounds.Contains(body);
-            if (readiness.RequiredTrigger != null)
-                return readiness.RequiredTrigger.OverlapPoint(position) ||
-                    readiness.RequiredTrigger.OverlapPoint(position + Vector2.up * 0.55f);
-            if ((position - readiness.Entrance).sqrMagnitude > ArenaGatherRadius * ArenaGatherRadius)
+            if (readiness.WholeRoom) return true;
+            const float tolerance = 0.12f;
+            if (body.size.x < 0.01f || body.size.y < 0.01f)
+                body = new Bounds(position + Vector2.up * 0.55f, new Vector2(0.6f, 1.1f));
+            body.Encapsulate((Vector3)position);
+            body.Expand(tolerance * 2f);
+            Vector2 min = body.min, max = body.max;
+            var trigger = readiness.RequiredTrigger;
+            Rect? required = readiness.GatherArea;
+            if (!required.HasValue && (trigger == null || !trigger.enabled || !trigger.gameObject.activeInHierarchy))
+                required = readiness.EntranceBox;
+            if (required is Rect area)
+                return max.x >= area.xMin && min.x <= area.xMax && max.y >= area.yMin && min.y <= area.yMax;
+            if (trigger != null)
+            {
+                // Do not replace a mandatory gate by a broad radius. For non-axis-aligned
+                // geometry also test the native shape, not just its bounding rectangle.
+                if (!trigger.enabled || !trigger.gameObject.activeInHierarchy) return false;
+                var bounds = trigger.bounds;
+                if (max.x < bounds.min.x || min.x > bounds.max.x || max.y < bounds.min.y || min.y > bounds.max.y)
+                    return false;
+                if (trigger is BoxCollider2D && Mathf.Abs(trigger.transform.up.y) > 0.9999f)
+                    return true;
+                Vector2 point = new Vector2(Mathf.Clamp(bounds.center.x, min.x, max.x),
+                    Mathf.Clamp(bounds.center.y, min.y, max.y));
+                return trigger.OverlapPoint(position) || trigger.OverlapPoint(position + Vector2.up * 0.55f) ||
+                    trigger.OverlapPoint(point) || trigger.OverlapPoint(min) || trigger.OverlapPoint(max) ||
+                    trigger.OverlapPoint(new Vector2(min.x, max.y)) || trigger.OverlapPoint(new Vector2(max.x, min.y));
+            }
+            Vector2 nearest = new Vector2(Mathf.Clamp(readiness.Entrance.x, min.x, max.x),
+                Mathf.Clamp(readiness.Entrance.y, min.y, max.y));
+            if ((nearest - readiness.Entrance).sqrMagnitude > ArenaGatherRadius * ArenaGatherRadius)
                 return false;
-            if (readiness.NativeArea == null || !readiness.NativeArea.enabled)
-                return true;
-            Bounds area = readiness.NativeArea.bounds;
-            area.Expand(1.5f);
-            return body.x >= area.min.x && body.x <= area.max.x && body.y >= area.min.y && body.y <= area.max.y;
+            if (readiness.NativeArea == null || !readiness.NativeArea.enabled) return true;
+            Bounds native = readiness.NativeArea.bounds;
+            native.Expand(1.5f);
+            return max.x >= native.min.x && min.x <= native.max.x && max.y >= native.min.y && min.y <= native.max.y;
         }
 
         internal sealed class ArenaReadiness
         {
             internal Vector2 Entrance;
             internal Collider2D NativeArea;
-            internal Collider2D RequiredTrigger;
+            private Collider2D _trigger;
+            internal Collider2D RequiredTrigger
+            {
+                get => _trigger;
+                set
+                {
+                    _trigger = value;
+                    EntranceBox = CaptureEntranceBox(value);
+                }
+            }
+            internal Rect? EntranceBox { get; private set; }
             internal Rect? GatherArea;
             internal bool WholeRoom;
             internal float ReadySince = -1f;
+            internal string LastReason;
+            private float _nextLog;
+
+            internal bool Wait(string scene, string player, string reason)
+            {
+                ReadySince = -1f;
+                string detail = player + "/" + reason;
+                if (detail != LastReason && Time.realtimeSinceStartup >= _nextLog)
+                {
+                    LastReason = detail;
+                    _nextLog = Time.realtimeSinceStartup + 1f;
+                    ModLog.Info($"[CoopReady] room={scene} player={player} reason={reason}");
+                }
+                return false;
+            }
         }
 
         internal BossFightManager FindOnlyEncounter(GameObject owner)
@@ -859,8 +944,9 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             if (!BreakableSyncManager.IsRoomLayer(room, owner.scene.name))
                 return null;
             BossFightManager result = null;
-            foreach (var fight in UnityEngine.Object.FindObjectsOfType<BossFightManager>())
+            foreach (var fight in BossSceneIndex.Fights(GetCurrentScene()))
             {
+                if (fight == null || !fight.gameObject.activeInHierarchy) continue;
                 if (!IsFightInRoom(fight, room) || fight.Boss == null)
                     continue;
                 if (result != null)
@@ -880,8 +966,8 @@ namespace Blasphemous.Multiplayer.Client.BossSync
 
         internal BossFightManager FindPartnerEncounter(Enemy actor)
         {
-            foreach (var fight in UnityEngine.Object.FindObjectsOfType<BossFightManager>())
-                if (IsFightInRoom(fight, GetCurrentScene()) && BossChoreographySync.GetPartner(fight.Boss) == actor)
+            foreach (var fight in BossSceneIndex.Fights(GetCurrentScene()))
+                if (fight != null && fight.gameObject.activeInHierarchy && IsFightInRoom(fight, GetCurrentScene()) && BossChoreographySync.GetPartner(fight.Boss) == actor)
                     return fight;
             return null;
         }
@@ -934,8 +1020,14 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             List<string> readyKeys = new();
             foreach (KeyValuePair<string, PendingHostIntro> entry in _pendingHostIntros)
             {
-                if (entry.Value.Scene == scene && entry.Value.Component != null &&
-                    CanStartArena(FindFight(scene, entry.Value.BossId)))
+                if (entry.Value.Component == null || entry.Value.Scene != scene)
+                {
+                    readyKeys.Add(entry.Key);
+                    continue;
+                }
+                // A temporarily missing fight manager cannot authorize a pending intro.
+                var fight = FindFight(scene, entry.Value.BossId);
+                if (fight?.Boss != null && CanStartArena(fight))
                     readyKeys.Add(entry.Key);
             }
 
@@ -944,6 +1036,10 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 if (!_pendingHostIntros.TryGetValue(bossKey, out PendingHostIntro pending))
                     continue;
                 _pendingHostIntros.Remove(bossKey);
+                if (pending.Component == null || pending.Scene != scene) continue;
+                var currentFight = FindFight(scene, pending.BossId);
+                if (currentFight?.Boss == null || currentFight.Boss.Dead)
+                    continue;
 
                 string introKey = bossKey + "|" + pending.TriggerId;
                 if (!_announcedIntros.Add(introKey))
@@ -961,9 +1057,8 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 try
                 {
                     _playingRemoteIntro = true;
-                    var fight = FindFight(scene, pending.BossId);
-                    if (fight != null && BossChoreographySync.Covers(fight.Boss))
-                        BossNativePresentation.ReleaseArena(fight);
+                    if (BossChoreographySync.Covers(currentFight.Boss))
+                        BossNativePresentation.ReleaseArena(currentFight);
                     pending.Method.Invoke(pending.Component, null);
                     _heldHostIntroReleasedAt[bossKey] = Time.unscaledTime;
                 }
@@ -992,45 +1087,47 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                  Time.unscaledTime - releasedAt >= CombatRecoveryDelay);
         }
 
-        private void ProcessPendingHostFightStarts(string scene)
+        private void ProcessHeldNativeStarts(string scene)
         {
-            if (_pendingHostFightStarts.Count == 0)
+            if (_heldNativeStarts.Count == 0 || Core.LevelManager.InsideChangeLevel ||
+                Main.Multiplayer.NetworkManager.IsArriving || Main.Multiplayer.SpectatorCameraManager.IsViewingOtherRoom ||
+                Core.Logic?.Penitent == null || Core.Logic.Penitent.Dead)
                 return;
 
-            List<string> readyKeys = new();
-            foreach (KeyValuePair<string, BossFightManager> entry in _pendingHostFightStarts)
+            bool host = Main.Multiplayer.SteamSessionManager.IsHost;
+            foreach (string key in new List<string>(_heldNativeStarts.Keys))
             {
-                BossFightManager fight = entry.Value;
-                if (fight == null || fight.Boss == null || fight.IsFightStarted ||
-                    !entry.Key.StartsWith(scene + "|", StringComparison.Ordinal))
+                if (!_heldNativeStarts.TryGetValue(key, out var pending))
+                    continue;
+                var fight = pending.Fight;
+                if (!IsFightInRoom(fight, scene) || fight.Boss == null || fight.Boss.Dead || fight.IsFightStarted ||
+                    key != MakeKey(scene, GetBossId(fight.Boss)))
                 {
-                    readyKeys.Add(entry.Key);
+                    _heldNativeStarts.Remove(key);
                     continue;
                 }
 
-                // A held native start can be the only call made by the room FSM.
-                // Give the replayed intro a chance to start it on its own first.
-                if (CanStartArena(fight) && CanReleaseHeldCombat(fight))
-                    readyKeys.Add(entry.Key);
-            }
-
-            foreach (string key in readyKeys)
-            {
-                if (!_pendingHostFightStarts.TryGetValue(key, out BossFightManager fight))
+                // On a guest, reaching the local milestone must precede waiting for
+                // host authorization. Otherwise the two sides can wait on each other.
+                if (host)
+                {
+                    if (!CanStartArena(fight) || !CanReleaseHeldCombat(fight) ||
+                        !NativeBossArenaSync.CanReleaseIntroCombat(fight)) continue;
+                }
+                else if (!NativeBossArenaSync.CanReleaseIntroCombat(fight) ||
+                    !HasHostCombatAuthorization(fight) || !CanReleaseHeldCombat(fight))
                     continue;
-                _pendingHostFightStarts.Remove(key);
-                if (!IsFightInRoom(fight, scene) || fight.Boss == null || fight.IsFightStarted)
-                    continue;
-
+                _heldNativeStarts.Remove(key);
+                bool showLifeBar = pending.ShowLifeBar;
                 try
                 {
                     _applyingRemoteFightStart = true;
-                    fight.StartBossFight();
-                    ModLog.Info($"Released held host fight start {GetBossId(fight.Boss)} after party and intro sync");
+                    fight.StartBossFight(showLifeBar);
+                    ModLog.Info($"Released held native fight start {GetBossId(fight.Boss)} after party and intro sync");
                 }
                 catch (Exception exception)
                 {
-                    ModLog.Error($"Failed to release held host fight: {exception.Message}");
+                    ModLog.Error($"Failed to release held native fight: {exception.Message}");
                 }
                 finally
                 {
@@ -1065,8 +1162,6 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             if (!_receivedBossBlockSignals.Contains(bossKey))
             {
                 _pendingBossIntros[bossKey] = new PendingBossIntro(playerName, triggerId);
-                Main.Multiplayer.NotificationManager.DisplayBossWaitNotification(
-                    "Waiting for the host to synchronize");
                 ModLog.Info($"Received intro for boss {bossId}; waiting for the host BossBlock signal");
                 return;
             }
@@ -1256,15 +1351,29 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             }
         }
 
+        private bool HoldNativeStart(BossFightManager fight, bool showLifeBar)
+        {
+            if (fight?.Boss == null || fight.IsFightStarted)
+                return false;
+            // Spawner-owned starts (Amanecidas) already have their own native retry.
+            if (!Main.Multiplayer.SteamSessionManager.IsHost &&
+                (!(EsdrasSync.IsEncounter(fight) || IsidoraSync.IsEncounter(fight) || PontiffSync.IsEncounter(fight)) ||
+                 !HasGuestChoreographyStart(fight)))
+                return false;
+            string key = MakeKey(GetCurrentScene(), GetBossId(fight.Boss));
+            _heldNativeStarts[key] = new HeldNativeStart { Fight = fight, ShowLifeBar = showLifeBar };
+            return false;
+        }
+
         public bool InterceptGuestFightStart(BossFightManager fight, bool showLifeBar)
         {
             if (CrisantaSync.IsEncounter(fight))
                 return CrisantaSync.InterceptFightStart(fight, showLifeBar);
             if (PontiffSync.IsEncounter(fight) && (!PontiffSync.CanReleaseCombat(fight) ||
                 (!Main.Multiplayer.SteamSessionManager.IsHost && !HasHostCombatAuthorization(fight))))
-                return false;
+                return HoldNativeStart(fight, showLifeBar);
             if (!AmanecidaSync.CanReleaseCombat(fight))
-                return false;
+                return HoldNativeStart(fight, showLifeBar);
             if (TenPiedadSync.IsEncounter(fight) && fight.IsFightStarted)
                 return false;
             if (!Main.Multiplayer.NetworkManager.IsConnected || _applyingRemoteFightStart ||
@@ -1282,18 +1391,15 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                     IsidoraSync.IsEncounter(fight)) && !_committedNativeArenas.Contains(fight))
                     return false;
                 if (!EsdrasSync.CanReleaseCombat(fight) || !IsidoraSync.CanReleaseCombat(fight))
-                    return false;
+                    return HoldNativeStart(fight, showLifeBar);
 
                 string hostScene = GetCurrentScene();
                 string hostBossId = fight.Boss != null ? GetBossId(fight.Boss) : string.Empty;
                 if (!string.IsNullOrEmpty(hostScene) && !string.IsNullOrEmpty(hostBossId) &&
                     !CanStartArena(fight))
                 {
-                    _pendingHostFightStarts[MakeKey(hostScene, hostBossId)] = fight;
-                    Main.Multiplayer.NotificationManager.DisplayBossWaitNotification(
-                        "Waiting for other players");
                     ModLog.Info($"Held host fight start {hostBossId} until the party enters {hostScene}");
-                    return false;
+                    return HoldNativeStart(fight, showLifeBar);
                 }
                 return true;
             }
@@ -1304,13 +1410,14 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             if (string.IsNullOrEmpty(scene) || string.IsNullOrEmpty(bossId))
             {
                 ModLog.Warn("Blocked a guest boss fight, but could not identify the scene or boss to request it from the host");
-                Main.Multiplayer.NotificationManager.DisplayBossWaitNotification("Waiting for other players");
                 return false;
             }
 
             string key = MakeKey(scene, bossId);
-            if ((EsdrasSync.IsEncounter(fight) || IsidoraSync.IsEncounter(fight)) && !_hostAuthorizedGuestFights.Contains(key))
-                return false;
+            if ((EsdrasSync.IsEncounter(fight) || IsidoraSync.IsEncounter(fight)) &&
+                (!EsdrasSync.CanReleaseCombat(fight) || !IsidoraSync.CanReleaseCombat(fight) ||
+                 !_hostAuthorizedGuestFights.Contains(key)))
+                return HoldNativeStart(fight, showLifeBar);
             if (_hostAuthorizedGuestFights.Contains(key) ||
                 (boss is ElderBrother && HasPlayedGuestIntro(scene, bossId)) ||
                 (BossChoreographySync.Covers(boss) && (HasGuestNativePresentation(fight) || HasPlayedGuestIntro(scene, bossId))))
@@ -1348,17 +1455,6 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             if (fight == null || fight.Boss == null ||
                 !_hostAuthorizedGuestFights.Contains(MakeKey(GetCurrentScene(), GetBossId(fight.Boss))))
                 area.containsPlayer = false;
-        }
-
-        public void ReceiveBossProximityReady(string playerName, string scene, string bossId, bool ready)
-        {
-            if (scene == GetCurrentScene() && Protocol.IsTenPiedadRoom(scene) && bossId == Protocol.TenPiedadBossId)
-                TenPiedadSync.ReceiveGuestReady(playerName, ready);
-            else
-            {
-                PontiffSync.ReceiveReady(playerName, scene, bossId, ready);
-                AmanecidaSync.ReceiveReady(playerName, scene, bossId, ready);
-            }
         }
 
         public void ReceiveBossFightRequest(string playerName, string scene, string bossId)
@@ -1414,13 +1510,13 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             string key = MakeKey(scene, bossId);
             if (_pendingBossRequests.Remove(key))
             {
-                Main.Multiplayer.NotificationManager.DisplayBossWaitNotification("The host must enter this room to start the fight");
                 ModLog.Warn($"Host could not start requested boss fight {bossId} in {scene}");
             }
         }
 
         public void ReceiveBossState(string playerName, string scene, string bossId, Vector3 position,
-            Quaternion rotation, byte visual, int animationHash, float animationTime, float life, string targetName)
+            Quaternion rotation, byte visual, int animationHash, float animationTime, float life, string targetName,
+            float stamp, float rate)
         {
             if (Main.Multiplayer.SteamSessionManager.IsHost || playerName == Main.Multiplayer.PlayerName ||
                 scene != GetCurrentScene() || string.IsNullOrEmpty(bossId))
@@ -1436,8 +1532,8 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             string key = MakeKey(scene, bossId);
             if (_hostAuthorizedGuestFights.Add(key))
                 Main.Multiplayer.NotificationManager.HideBossWaitNotification();
-            _remoteStates[key] = new BossState(
-                position, rotation, visual, animationHash, animationTime, life, Time.unscaledTime, targetName);
+            BossPlayback.Push(playerName, key, new BossState(
+                position, rotation, visual, animationHash, animationTime, life, Time.unscaledTime, targetName, stamp, rate));
         }
 
         internal bool RelayGuestBossAttack(Enemy boss, Hit hit, EnemyDamageArea area = null)
@@ -1665,7 +1761,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 if (defeated)
                 {
                     if (boss is Gameplay.GameControllers.Bosses.PontiffSword.PontiffSword)
-                        _remoteStates.Remove(MakeKey(scene, bossId));
+                        BossPlayback.Remove(MakeKey(scene, bossId));
                     amount = Mathf.Max(amount, lethalDamage);
                     CrisantaSync.PrepareDeath(boss);
                     MelquiadesSync.PrepareDeath(boss);
@@ -1718,6 +1814,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
 
         private static void CompleteRemoteWardenDeath(ElderBrother warden)
         {
+            WardenJumpSync.Clear();
             var collider = warden.DamageArea?.DamageAreaCollider;
             if (collider != null)
                 collider.enabled = false;
@@ -1762,9 +1859,13 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 : target == Core.Logic?.Penitent?.gameObject ? Main.Multiplayer.PlayerName
                 : target.GetComponent<Players.OtherPlayerScript>()?.PlayerName;
 
+            float rate = BossPlayback.Rate(animator, state);
+            if (rate != 0f && UsesLiveClip(boss) &&
+                !EnemySpritePlayback.TryBossSprite(animator, renderer, state.fullPathHash, state.normalizedTime, out _))
+                rate = 0f;
             Main.Multiplayer.NetworkManager.SendBossState(
                 scene, bossId, boss.transform.position, boss.transform.rotation,
-                visual, state.fullPathHash, state.normalizedTime, boss.CurrentLife, targetName);
+                visual, state.fullPathHash, state.normalizedTime, boss.CurrentLife, targetName, rate);
         }
 
         private static void SendPartState(string scene, string bossId, BossChoreographySync.BossPart part)
@@ -1797,7 +1898,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             }
             Vector3 position = part.MirrorLocalScale ? part.Transform.localScale : part.Transform.position;
             Main.Multiplayer.NetworkManager.SendBossState(scene, bossId + part.Suffix, position,
-                part.Transform.rotation, visual, animation.fullPathHash, animation.normalizedTime, 0f, headSprite);
+                part.Transform.rotation, visual, animation.fullPathHash, animation.normalizedTime, 0f, headSprite, BossPlayback.Rate(animator, animation));
         }
 
         private void ApplyRemoteStates(string scene, BossFightManager[] fights)
@@ -1814,7 +1915,8 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 {
                     if (TenPiedadSync.IsEncounter(fight))
                         TenPiedadSync.ClearRoom(resumeBehaviour: false);
-                    _remoteStates.Remove(key);
+                    if (boss is ElderBrother) WardenJumpSync.Clear();
+                    BossPlayback.Remove(key);
                     _pendingBossRequests.Remove(key);
                     _pendingGuestFightStarts.Remove(key);
                     continue;
@@ -1828,7 +1930,8 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 if (fight.IsFightStarted)
                     _pendingGuestFightStarts.Remove(key);
 
-                if (!_remoteStates.TryGetValue(key, out BossState state))
+                float snapDistance = boss is Gameplay.GameControllers.Bosses.Crisanta.Crisanta ? 3f : 5f;
+                if (!BossPlayback.TryRead(key, out BossState state, snapDistance: snapDistance))
                     continue;
 
                 // A host can pause its own game while opening the map or settings.
@@ -1908,7 +2011,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
 
                 if (boss is Gameplay.GameControllers.Bosses.PietyMonster.PietyMonster piety &&
                     TenPiedadSync.ApplyHostPose(piety, state.Position, state.Rotation, state.Visual,
-                        state.AnimationHash, state.AnimationTime, state.ReceivedAt))
+                        state.AnimationHash, state.AnimationTime))
                 {
                     if (state.Life > 0f && !boss.Dead)
                         boss.CurrentLife = state.Life;
@@ -1917,7 +2020,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
 
                 if (boss is Gameplay.GameControllers.Bosses.Crisanta.Crisanta replica &&
                     CrisantaSync.ApplyHostPose(replica, state.Position, state.Rotation, state.Visual,
-                        state.AnimationHash, state.AnimationTime, state.ReceivedAt))
+                        state.AnimationHash, state.AnimationTime))
                     continue;
 
                 if (MelquiadesSync.IsEncounter(fight) &&
@@ -1926,7 +2029,8 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                     var parts = MelquiadesSync.GetParts(melquiades);
                     MelquiadesSync.BeginReplica(melquiades);
                     foreach (var part in parts)
-                        if (part.Transform != null && _remoteStates.TryGetValue(MakeKey(scene, bossId + part.Suffix), out var pose) &&
+                        if (part.Transform != null && BossPlayback.TryRead(MakeKey(scene, bossId + part.Suffix), out var pose,
+                                part.MirrorLocalScale, snapDistance: 4f, spriteName: true) &&
                             Time.unscaledTime - pose.ReceivedAt <= STATE_STALE_AFTER)
                             MelquiadesSync.ApplyHostPart(part, pose);
                     continue;
@@ -1938,7 +2042,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                     if (boss is Isidora isidora)
                         IsidoraSync.ApplyPhase(isidora, state.Visual);
                     var partner = BossChoreographySync.GetPartner(boss);
-                    if (partner != null && _remoteStates.TryGetValue(MakeKey(scene, GetPartnerId(bossId)), out var partnerPose) &&
+                    if (partner != null && BossPlayback.TryRead(MakeKey(scene, GetPartnerId(bossId)), out var partnerPose) &&
                         Time.unscaledTime - partnerPose.ReceivedAt <= STATE_STALE_AFTER)
                     {
                         EsdrasSync.ApplyPartnerEntrance(fight, partner, partnerPose);
@@ -1951,14 +2055,18 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                             IsidoraSync.ApplyBonfirePose(partner, partnerPose);
                     }
                     foreach (var part in BossChoreographySync.GetParts(boss))
-                        if (_remoteStates.TryGetValue(MakeKey(scene, bossId + part.Suffix), out var partPose) &&
+                        if (BossPlayback.TryRead(MakeKey(scene, bossId + part.Suffix), out var partPose, part.MirrorLocalScale) &&
                             Time.unscaledTime - partPose.ReceivedAt <= STATE_STALE_AFTER)
                             ApplyPartPose(part, partPose);
                     continue;
                 }
 
-                boss.transform.position = state.Position;
-                boss.transform.rotation = state.Rotation;
+                bool nativeJump = boss is ElderBrother warden && WardenJumpSync.OwnsPose(warden, state.ReceivedAt);
+                if (!nativeJump)
+                {
+                    boss.transform.position = state.Position;
+                    boss.transform.rotation = state.Rotation;
+                }
                 bool bodyActive = (state.Visual & 2) != 0;
                 if (boss.gameObject.activeSelf != bodyActive)
                     boss.gameObject.SetActive(bodyActive);
@@ -1972,7 +2080,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                     boss.CurrentLife = state.Life;
 
                 Animator animator = boss.Animator;
-                if (animator != null && state.AnimationHash != 0)
+                if (!nativeJump && animator != null && state.AnimationHash != 0)
                 {
                     AnimatorStateInfo local = animator.GetCurrentAnimatorStateInfo(0);
                     if (local.fullPathHash != state.AnimationHash ||
@@ -1982,9 +2090,9 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 if (boss is Gameplay.GameControllers.Bosses.BlindBaby.WickerWurm wurm)
                 {
                     ExpositoWurmSync.Update(wurm);
-                    if (_remoteStates.TryGetValue(MakeKey(scene, bossId + ExpositoGrabSync.BabyPoseSuffix), out var babyPose) &&
+                    if (BossPlayback.TryRead(MakeKey(scene, bossId + ExpositoGrabSync.BabyPoseSuffix), out var babyPose, snapDistance: 4f) &&
                         Time.unscaledTime - babyPose.ReceivedAt <= STATE_STALE_AFTER)
-                        ExpositoGrabSync.ApplyBabyPose(wurm, babyPose.Position, babyPose.Rotation, babyPose.ReceivedAt);
+                        ExpositoGrabSync.ApplyBabyPose(wurm, babyPose.Position, babyPose.Rotation);
                 }
                 if (boss is Gameplay.GameControllers.Bosses.BurntFace.BurntFace face)
                     BurntFaceSync.Update(face);
@@ -2004,6 +2112,11 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             }
         }
 
+        private static bool UsesLiveClip(Enemy actor) =>
+            (BossChoreographySync.Covers(actor) || actor is Perpetua or Gameplay.GameControllers.Bosses.Isidora.HomingBonfire) &&
+            actor is not Gameplay.GameControllers.Bosses.BejeweledSaint.BejeweledSaintHead &&
+            actor is not Gameplay.GameControllers.Bosses.Crisanta.Crisanta;
+
         private static void ApplyChoreographedPose(Enemy actor, BossState state)
         {
             if (actor.Dead || !actor.gameObject.activeInHierarchy || (state.Visual & 2) == 0)
@@ -2014,6 +2127,9 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             {
                 actor.SpriteRenderer.flipX = (state.Visual & 1) != 0;
                 actor.SpriteRenderer.enabled = (state.Visual & 4) != 0;
+                if (state.Rate != 0f && EnemySpritePlayback.TryBossSprite(actor.Animator, actor.SpriteRenderer,
+                        state.AnimationHash, state.AnimationTime, out var sprite))
+                    actor.SpriteRenderer.sprite = sprite;
             }
             // Native animation events drive attacks, transitions and exits. The replayed
             // action and damage calls own the Animator and HP during these encounters.
@@ -2090,7 +2206,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             if (scene != GetCurrentScene())
                 return null;
 
-            foreach (BossFightManager fight in Resources.FindObjectsOfTypeAll<BossFightManager>())
+            foreach (BossFightManager fight in BossSceneIndex.Fights(scene))
             {
                 Enemy boss = fight != null ? fight.Boss : null;
                 if (IsFightInRoom(fight, scene) && boss != null && GetBossId(boss) == bossId)
@@ -2116,7 +2232,6 @@ namespace Blasphemous.Multiplayer.Client.BossSync
 
             _pendingBossRequests[key] = Time.unscaledTime;
             Main.Multiplayer.NetworkManager.SendBossFightRequest(scene, bossId);
-            Main.Multiplayer.NotificationManager.DisplayBossWaitNotification("Waiting for other players");
             ModLog.Info($"Requested host to start boss fight {bossId} in {scene}");
         }
 
@@ -2164,68 +2279,68 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             if (boss == null)
                 return;
 
+            int playerLayers = 0;
             foreach (Players.OtherPlayerScript player in Main.Multiplayer.OtherPlayerManager.AllActivePlayers)
+                if (player != null)
+                    playerLayers |= 1 << player.gameObject.layer;
+            if (playerLayers == 0)
+                return;
+
+            // Include inactive children even before their first Awake.
+            boss.GetComponentsInChildren(true, _childAttackAreas);
+            foreach (var area in _childAttackAreas)
+                IncludePlayerLayers(area, playerLayers);
+
+            // Detached attacks (e.g. Elder Brother's leap) can change owner on reuse.
+            // Recheck ownership instead of caching a permanent per-boss association.
+            var areas = BossSceneIndex.AttackAreas();
+            for (int i = areas.Count - 1; i >= 0; --i)
             {
-                if (player == null)
+                var area = areas[i];
+                if (area == null)
+                    areas.RemoveAt(i);
+                else if (area.gameObject.activeInHierarchy && area.Entity == boss)
+                    IncludePlayerLayers(area, playerLayers);
+            }
+
+            boss.GetComponentsInChildren(true, _bossAwareness);
+            foreach (var awareness in _bossAwareness)
+            {
+                if (awareness == null)
                     continue;
 
-                int playerLayerBit = 1 << player.gameObject.layer;
-                HashSet<AttackArea> bossAttackAreas = new(boss.GetComponentsInChildren<AttackArea>(true));
-                // Some boss attack prefabs (including Elder Brother's leap) own
-                // their AttackArea outside the boss transform hierarchy.
-                foreach (AttackArea sceneAttackArea in UnityEngine.Object.FindObjectsOfType<AttackArea>())
+                ContactFilter2D filter = awareness.playerFilter;
+                int updatedMask = filter.layerMask.value | playerLayers;
+                if (updatedMask != filter.layerMask.value)
                 {
-                    if (sceneAttackArea != null && sceneAttackArea.Entity == boss)
-                        bossAttackAreas.Add(sceneAttackArea);
-                }
-
-                foreach (AttackArea attackArea in bossAttackAreas)
-                {
-                    if (attackArea == null)
-                        continue;
-
-                    LayerMask mask = attackArea.enemyLayerMask;
-                    int updatedMask = mask.value | playerLayerBit;
-                    string diagnosticKey = attackArea.GetInstanceID() + "|" + playerLayerBit;
-                    if (_loggedBossAttackMasks.Add(diagnosticKey))
-                        ModLog.Info($"Boss attack area {attackArea.name} targets remote player layer " +
-                            $"{player.gameObject.layer}: {(updatedMask & playerLayerBit) != 0}");
-                    if (updatedMask != mask.value)
-                    {
-                        attackArea.enemyLayerMask = updatedMask;
-                        // AttackArea caches its ContactFilter2D in Awake. Updating
-                        // only enemyLayerMask leaves the old collision mask active.
-                        AccessTools.Method(typeof(AttackArea), "SetContactFilter")
-                            ?.Invoke(attackArea, null);
-                        ModLog.Info($"Added remote player layer {player.gameObject.layer} to boss attack mask: {attackArea.name}");
-                    }
-                }
-
-                foreach (BossPlayerAwareness awareness in boss.GetComponentsInChildren<BossPlayerAwareness>(true))
-                {
-                    if (awareness == null)
-                        continue;
-
-                    ContactFilter2D filter = awareness.playerFilter;
-                    int updatedMask = filter.layerMask.value | playerLayerBit;
-                    if (updatedMask != filter.layerMask.value)
-                    {
-                        filter.layerMask = updatedMask;
-                        filter.useLayerMask = true;
-                        awareness.playerFilter = filter;
-                        ModLog.Info($"Added remote player layer {player.gameObject.layer} to boss awareness mask");
-                    }
+                    filter.layerMask = updatedMask;
+                    filter.useLayerMask = true;
+                    awareness.playerFilter = filter;
+                    ModLog.Info($"Added remote player layers {playerLayers} to boss awareness mask");
                 }
             }
+        }
+
+        private static void IncludePlayerLayers(AttackArea area, int layers)
+        {
+            if (area == null)
+                return;
+            int mask = area.enemyLayerMask.value;
+            if ((mask & layers) == layers)
+                return;
+            area.enemyLayerMask = mask | layers;
+            // The native contact filter is cached in Awake.
+            AccessTools.Method(typeof(AttackArea), "SetContactFilter")?.Invoke(area, null);
+            ModLog.Info($"Added remote player layers {layers} to boss attack mask: {area.name}");
         }
 
         private static BossFightManager FindNearestFight(Vector3 position)
         {
             BossFightManager nearest = null;
             float nearestDistance = float.MaxValue;
-            foreach (BossFightManager fight in UnityEngine.Object.FindObjectsOfType<BossFightManager>())
+            foreach (BossFightManager fight in BossSceneIndex.Fights(GetCurrentScene()))
             {
-                if (!IsFightInRoom(fight, GetCurrentScene()) || fight.Boss == null)
+                if (!IsFightInRoom(fight, GetCurrentScene()) || !fight.gameObject.activeInHierarchy || fight.Boss == null)
                     continue;
                 float distance = (fight.transform.position - position).sqrMagnitude;
                 if (distance < nearestDistance)
@@ -2301,7 +2416,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
         internal readonly struct BossState
         {
             public BossState(Vector3 position, Quaternion rotation,
-                byte visual, int animationHash, float animationTime, float life, float receivedAt, string targetName)
+                byte visual, int animationHash, float animationTime, float life, float receivedAt, string targetName, float stamp, float rate)
             {
                 Position = position;
                 Rotation = rotation;
@@ -2311,6 +2426,8 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 AnimationTime = animationTime;
                 ReceivedAt = receivedAt;
                 TargetName = targetName;
+                Stamp = stamp;
+                Rate = rate;
             }
 
             public Vector3 Position { get; }
@@ -2318,6 +2435,8 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             public byte Visual { get; }
             public float Life { get; }
             public string TargetName { get; }
+            public float Stamp { get; }
+            public float Rate { get; }
             public int AnimationHash { get; }
             public float AnimationTime { get; }
             public float ReceivedAt { get; }

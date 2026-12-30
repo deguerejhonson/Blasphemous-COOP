@@ -74,8 +74,6 @@ internal static class ExpositoGrabSync
     private static Grab _grab;
     private static Grab _recovering;
     private static WickerWurm _deferredGrabBoss;
-    private static RemoteTransformSmoother _babyMotion;
-    private static float _babyPoseReceivedAt = float.NegativeInfinity;
     private static int _lastId;
     private static bool _startingFromHost;
 
@@ -93,30 +91,13 @@ internal static class ExpositoGrabSync
         Protocol.IsExpositoRoom(Room) && boss is WickerWurm wurm &&
         !wurm.Dead && wurm.Behaviour != null ? wurm.Behaviour.blindBaby : null;
 
-    internal static void ApplyBabyPose(WickerWurm boss, Vector3 position, Quaternion rotation, float receivedAt)
+    internal static void ApplyBabyPose(WickerWurm boss, Vector3 position, Quaternion rotation)
     {
         var baby = GetBaby(boss);
         if (baby == null || !baby.isActiveAndEnabled)
             return;
 
-        if (_babyMotion == null || _babyMotion.transform != baby.transform)
-        {
-            if (_babyMotion != null)
-                _babyMotion.Stop();
-            _babyMotion = baby.GetComponent<RemoteTransformSmoother>() ??
-                baby.gameObject.AddComponent<RemoteTransformSmoother>();
-            _babyMotion.SetManualUpdate(true);
-            _babyPoseReceivedAt = float.NegativeInfinity;
-        }
-
-        if (_babyPoseReceivedAt != receivedAt)
-        {
-            _babyPoseReceivedAt = receivedAt;
-            _babyMotion.SetSnapshotTarget(position, rotation, baby.transform.localScale, localPosition: false,
-                sampleInterval: BossSyncManager.StateSendInterval, interpolationDelay: 0.08f,
-                snapDistance: 4f, receivedAt: receivedAt, extrapolate: false);
-        }
-        _babyMotion.Advance();
+        baby.transform.SetPositionAndRotation(position, rotation);
     }
 
     [HarmonyPrefix]
@@ -502,8 +483,8 @@ internal static class ExpositoGrabSync
     {
         if (!InEncounter)
             return null;
-        foreach (var fight in Object.FindObjectsOfType<BossFightManager>())
-            if (fight.IsFightStarted && fight.Boss is WickerWurm wurm && !wurm.Dead &&
+        foreach (var fight in BossSceneIndex.Fights(Room))
+            if (fight != null && fight.gameObject.activeInHierarchy && fight.IsFightStarted && fight.Boss is WickerWurm wurm && !wurm.Dead &&
                 BreakableSyncManager.IsRoomLayer(Room, fight.gameObject.scene.name))
                 return wurm;
         return null;
@@ -686,10 +667,6 @@ internal static class ExpositoGrabSync
         _lastId = 0;
         _deferredGrabBoss = null;
         _recovering = null;
-        if (_babyMotion != null)
-            _babyMotion.Stop();
-        _babyMotion = null;
-        _babyPoseReceivedAt = float.NegativeInfinity;
         ClearGrab();
     }
 

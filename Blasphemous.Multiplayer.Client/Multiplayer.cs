@@ -135,6 +135,7 @@ public class Multiplayer : BlasMod, ISlotPersistentMod<MultiplayerSlotData>, IGl
         bool returnGuestToMenu = !_leavingSave && !SteamSessionManager.IsHost &&
             (wasConnected || GuestWorldBaseline.Ready);
 
+        PingManager.Reset();
         EnemySync.ResetSessionState();
         GuestWorldBaseline.RestorePersonal(reloadRoom: !_leavingSave && !returnGuestToMenu);
         if (returnGuestToMenu)
@@ -261,18 +262,47 @@ public class Multiplayer : BlasMod, ISlotPersistentMod<MultiplayerSlotData>, IGl
     protected override void OnLateUpdate()
     {
         SteamSessionManager.Update();
+#if COOP_DEBUG_TOOLS
+        long startQueue = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
         NetworkManager.ProcessQueue();
+#if COOP_DEBUG_TOOLS
+        CoopFrameTiming.Queue.Add(startQueue);
+#endif
         GuestWorldBaseline.UpdateReturn();
+#if COOP_DEBUG_TOOLS
+        CoopConsoleInput.ToggleDebugShortcut();
+        DebugMapTeleport.UpdateTravel();
+        DebugPenitentHitKill.UpdateGodMode();
+#endif
         GuiltSync.Update();
+#if COOP_DEBUG_TOOLS
+        long startVfx = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
         PenitentSkillVisualSync.UpdateLocal();
         PenitentParticleSync.UpdateLocal();
+#if COOP_DEBUG_TOOLS
+        CoopVfxTiming.PlayerEffects.Add(startVfx);
+#endif
         PenitentAbilityAudio.UpdateLocal();
         PenitentAbilityExtras.UpdateLocal();
+#if COOP_DEBUG_TOOLS
+        long startEnemies = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
         EnemySync.Update();
+#if COOP_DEBUG_TOOLS
+        CoopFrameTiming.Enemies.Add(startEnemies);
+#endif
         RoomPassageSync.Update();
         EnemyLoopAudioSync.Update();
         WorldMovementSync.UpdateRoomState();
+#if COOP_DEBUG_TOOLS
+        long startBosses = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
         BossSyncManager.Update();
+#if COOP_DEBUG_TOOLS
+        CoopFrameTiming.Bosses.Add(startBosses);
+#endif
         BossWaitPromptManager.Update();
         WorldResetManager.Update();
         BreakableSyncManager.UpdateRewards();
@@ -292,6 +322,9 @@ public class Multiplayer : BlasMod, ISlotPersistentMod<MultiplayerSlotData>, IGl
         }
 
         NetworkManager.SendQueue();
+#if COOP_DEBUG_TOOLS
+        CoopFrameTiming.Report();
+#endif
     }
 
     // TEMP: only called by Network manager to store name/team right now
@@ -361,6 +394,8 @@ public class Multiplayer : BlasMod, ISlotPersistentMod<MultiplayerSlotData>, IGl
     // If so, you can no longer obtain stat upgrades in the same room
     public void ProcessRecievedStat(string playerName, ProgressUpdate progress)
     {
+        if (progress.IsSnapshot || playerName == "*")
+            return;
         PlayerStatus player = OtherPlayerManager.FindConnectedPlayer(playerName);
         if (player == null)
             return;

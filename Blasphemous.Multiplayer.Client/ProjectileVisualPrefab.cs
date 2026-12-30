@@ -12,6 +12,8 @@ internal static class ProjectileVisualPrefab
 {
     private static readonly Dictionary<string, GameObject> Templates = new();
     private static float _nextLookup;
+    private static readonly List<Renderer> Renderers = new();
+    private static readonly List<Light> Lights = new();
 
     internal static Transform Root(Component weapon)
     {
@@ -41,6 +43,19 @@ internal static class ProjectileVisualPrefab
         var stage = new GameObject("Co-op native projectile visual");
         stage.SetActive(false);
         stage.transform.SetParent(parent, false);
+        try
+        {
+            return PrepareVisual(stage, prefab);
+        }
+        catch
+        {
+            Object.Destroy(stage);
+            throw;
+        }
+    }
+
+    private static GameObject PrepareVisual(GameObject stage, GameObject prefab)
+    {
         var copy = Object.Instantiate(prefab, stage.transform, false);
         AnchorWorldLines(prefab, copy);
         copy.transform.localPosition = Vector3.zero;
@@ -121,7 +136,7 @@ internal static class ProjectileVisualPrefab
         visual.SetActive(true);
     }
 
-    private static GameObject FindTemplate(string key)
+    internal static GameObject FindTemplate(string key)
     {
         if (Templates.TryGetValue(key, out var cached) && CanUseTemplate(cached))
             return cached;
@@ -152,14 +167,20 @@ internal static class ProjectileVisualPrefab
         if (!source.scene.IsValid())
             return HasVisual(source.transform);
 
-        // A live copy may have its renderers suppressed by EnemyProjectileSync.
-        foreach (var renderer in source.GetComponentsInChildren<Renderer>(true))
-            if (renderer.enabled)
-                return true;
-        foreach (var light in source.GetComponentsInChildren<Light>(true))
-            if (light.enabled)
-                return true;
-        return false;
+        // A live copy may have its renderers suppressed by UniversalProjectileSync.
+        var root = source.transform;
+        root.GetComponentsInChildren(true, Renderers);
+        bool visible = false;
+        foreach (var renderer in Renderers)
+            if (renderer != null && renderer.enabled) { visible = true; break; }
+        Renderers.Clear();
+        if (visible) return true;
+
+        root.GetComponentsInChildren(true, Lights);
+        foreach (var light in Lights)
+            if (light != null && light.enabled) { visible = true; break; }
+        Lights.Clear();
+        return visible;
     }
 
     internal static void Clear()

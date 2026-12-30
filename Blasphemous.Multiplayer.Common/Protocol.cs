@@ -7,7 +7,10 @@ public static class Protocol
 {
     // Maybe use this instead of two separate ones
     public const int VERSION = 0;
-    public const byte NetworkVersion = 12;
+    public const byte NetworkVersion = 16;
+    // xyz, four signed-normalized quaternion components, visual flags,
+    // animator hash and phase, life, capture time, normalized cycles per second.
+    public const int BossPoseBytes = 12 + 8 + 1 + 4 + 4 + 4 + 4 + 4;
     public const byte BossRoomAuthorityActor = byte.MaxValue;
     public const byte BossAmanecidaShieldActor = 2;
     public const byte BossCrisantaEndingActor = 3;
@@ -49,8 +52,6 @@ public static class Protocol
     public static bool IsBurntFaceRoom(string scene) => scene == BurntFaceRoom || scene == BurntFaceBossRushRoom;
     public const string BurntFacePoseMessage = "burnt-face-pose";
     public const string BurntFaceActionMessage = "burnt-face-action";
-    public const string ProjectileAppearanceMessage = "shot-appearance";
-    public const string ProjectileVisualMessage = "shot-visual";
     public const string ThreeAnguishesRoom = "D03BZ01S01";
     public const string ThreeAnguishesBossRushRoom = "D22Z01S04";
     public static bool IsThreeAnguishesRoom(string scene) => scene == ThreeAnguishesRoom || scene == ThreeAnguishesBossRushRoom;
@@ -112,19 +113,6 @@ public static class Protocol
         {
             return false;
         }
-    }
-
-    public static bool TryReadProjectileContact(string[] fields, int offset, out int sample, out float x, out float y)
-    {
-        sample = 0;
-        x = y = 0f;
-        return fields.Length == offset + 4 &&
-            int.TryParse(fields[offset], NumberStyles.None, CultureInfo.InvariantCulture, out int id) && id > 0 &&
-            int.TryParse(fields[offset + 1], NumberStyles.None, CultureInfo.InvariantCulture, out sample) &&
-            sample > 0 && sample < int.MaxValue &&
-            float.TryParse(fields[offset + 2], NumberStyles.Float, CultureInfo.InvariantCulture, out x) &&
-            float.TryParse(fields[offset + 3], NumberStyles.Float, CultureInfo.InvariantCulture, out y) &&
-            !float.IsNaN(x) && !float.IsInfinity(x) && !float.IsNaN(y) && !float.IsInfinity(y);
     }
 
     public static bool TryReadEnemyDamageId(string id, out int roomVersion, out string enemy)

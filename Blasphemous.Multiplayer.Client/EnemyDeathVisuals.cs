@@ -26,7 +26,6 @@ internal static class EnemyDeathVisuals
     private static readonly Dictionary<string, Enemy> DyingEnemies = new();
     private static readonly Dictionary<string, float> DeathDeadlines = new();
     private static readonly Dictionary<Enemy, Playback> ReplicaDeaths = new();
-    private static readonly Dictionary<string, Sprite> Sprites = new();
     private static readonly List<string> Finished = new();
     private static float _nextSpriteScan;
 
@@ -144,30 +143,14 @@ internal static class EnemyDeathVisuals
         foreach (var playback in ReplicaDeaths.Values)
             Restore(playback);
         ReplicaDeaths.Clear();
-        Sprites.Clear();
         _nextSpriteScan = 0f;
     }
 
     internal static string EncodeSprite(Sprite sprite) => sprite == null ? string.Empty :
         Convert.ToBase64String(Encoding.UTF8.GetBytes(sprite.name)).Replace('/', '_');
 
-    internal static Sprite ResolveSprite(string encoded)
-    {
-        if (string.IsNullOrEmpty(encoded))
-            return null;
-        string name;
-        try { name = Encoding.UTF8.GetString(Convert.FromBase64String(encoded.Replace('_', '/'))); }
-        catch (FormatException) { return null; }
-        if (Sprites.TryGetValue(name, out var sprite) && sprite != null)
-            return sprite;
-        if (Time.unscaledTime < _nextSpriteScan)
-            return null;
-        _nextSpriteScan = Time.unscaledTime + 0.5f;
-        foreach (var loaded in Resources.FindObjectsOfTypeAll<Sprite>())
-            if (loaded != null && (!Sprites.TryGetValue(loaded.name, out var cached) || cached == null))
-                Sprites[loaded.name] = loaded;
-        return Sprites.TryGetValue(name, out sprite) ? sprite : null;
-    }
+    internal static Sprite ResolveSprite(string encoded) =>
+        VfxSpriteIndex.ResolveEncoded(encoded, ref _nextSpriteScan, 0.5f);
 
     internal static void ClearDeaths()
     {

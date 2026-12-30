@@ -12,8 +12,6 @@ namespace Blasphemous.Multiplayer.Client.BossSync;
 
 internal static class AmanecidaSync
 {
-    private static readonly Dictionary<string, HashSet<PlayerStatus>> ReadyGuests = new();
-    private static readonly Dictionary<string, float> NextReady = new();
     private static readonly HashSet<BossFightManager> DeferredStarts = new();
     internal const string ArenaStateSuffix = ":laudes-arena";
 
@@ -45,8 +43,6 @@ internal static class AmanecidaSync
 
     internal static void ClearRoom()
     {
-        ReadyGuests.Clear();
-        NextReady.Clear();
         DeferredStarts.Clear();
         NativeArenas.Clear();
         RemoteArenas.Clear();
@@ -61,56 +57,7 @@ internal static class AmanecidaSync
         if (!BossNativePresentation.HasFinished(boss) || BossNativePresentation.IsPlaying(boss))
             return false;
 
-        string scene = Core.LevelManager?.currentLevel?.LevelName;
-        string id = BossSyncManager.GetBossId(boss);
-        if (string.IsNullOrEmpty(scene) || string.IsNullOrEmpty(id))
-            return false;
-        if (!multiplayer.SteamSessionManager.IsHost)
-        {
-            if (!multiplayer.BossSyncManager.HasHostCombatAuthorization(fight) &&
-                (!NextReady.TryGetValue(id, out float retryAt) || Time.unscaledTime >= retryAt))
-            {
-                multiplayer.NetworkManager.SendBossProximityReady(scene, id, true);
-                NextReady[id] = Time.unscaledTime + 1f;
-            }
-            return true;
-        }
-
-        ReadyGuests.TryGetValue(id, out var ready);
-        foreach (var player in multiplayer.OtherPlayerManager.AllConnectedPlayers)
-        {
-            if (player == null || player.Team != multiplayer.PlayerTeam)
-                continue;
-            bool dead = multiplayer.WorldResetManager.IsTeammateDead(player.Name);
-            if (player.CurrentScene != scene || player.IsWatchingOtherRoom || dead)
-            {
-                ready?.Remove(player);
-                if (!dead)
-                    return false;
-            }
-            else if (ready?.Contains(player) != true)
-                return false;
-        }
-        return true;
-    }
-
-    internal static void ReceiveReady(string playerName, string scene, string id, bool ready)
-    {
-        var multiplayer = Main.Multiplayer;
-        if (!multiplayer.SteamSessionManager.IsHost || scene != Core.LevelManager?.currentLevel?.LevelName ||
-            BossSyncManager.FindFight(scene, id)?.Boss is not Amanecidas)
-            return;
-        var player = multiplayer.OtherPlayerManager.FindConnectedPlayer(playerName);
-        if (player == null || player.Team != multiplayer.PlayerTeam || player.CurrentScene != scene ||
-            player.IsWatchingOtherRoom)
-            return;
-
-        if (!ReadyGuests.TryGetValue(id, out var players))
-            ReadyGuests.Add(id, players = new HashSet<PlayerStatus>());
-        if (ready)
-            players.Add(player);
-        else
-            players.Remove(player);
+        return BossReadiness.Check(fight);
     }
 
     internal static void UpdateBeforeCombat(BossFightManager fight)

@@ -72,6 +72,7 @@ namespace Blasphemous.Multiplayer.Client.Players
         internal const string ClimbLedge = "Player_Climb_Edge";
 
         private readonly float positionCutoff = 0.03f;
+        private float nextPositionRefresh;
         private readonly float totalTimeBeforeSendAnimation = 0.5f;
         private float currentTimeBeforeSendAnimation = 0;
 
@@ -106,9 +107,10 @@ namespace Blasphemous.Multiplayer.Client.Players
                     lastAnimation = newAnimation;
                 }
 
-                // Check & send updated position
-                if (Mathf.Abs(newPosition.x - lastPosition.x) > positionCutoff || Mathf.Abs(newPosition.y - lastPosition.y) > positionCutoff)
+                // Recover a lost final motion sample even when the player has stopped.
+                if (Time.realtimeSinceStartup >= nextPositionRefresh || Mathf.Abs(newPosition.x - lastPosition.x) > positionCutoff || Mathf.Abs(newPosition.y - lastPosition.y) > positionCutoff)
                 {
+                    nextPositionRefresh = Time.realtimeSinceStartup + 0.25f;
                     Main.Multiplayer.NetworkManager.SendPosition(newPosition);
                     lastPosition = newPosition;
                 }
@@ -153,7 +155,7 @@ namespace Blasphemous.Multiplayer.Client.Players
             Main.Multiplayer.MapManager.ResetLocalCell();
             lastLadderPaused = null;
             ladderSliding = false;
-            Main.Multiplayer.NetworkManager.SendPosition(lastPosition = CurrentPosition);
+            Main.Multiplayer.NetworkManager.SendPosition(lastPosition = CurrentPosition, initial: true);
             Main.Multiplayer.NetworkManager.SendAnimation(lastAnimation = 0);
             Main.Multiplayer.NetworkManager.SendDirection(lastDirection = CurrentDirection);
             RemotePlayerHitboxSync.SendLocal(force: true);

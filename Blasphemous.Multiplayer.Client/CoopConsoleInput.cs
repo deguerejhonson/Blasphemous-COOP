@@ -16,6 +16,23 @@ internal static class CoopConsoleInput
     private static string[] _choices;
     private static int _selected;
 
+#if COOP_DEBUG_TOOLS
+    internal static void ToggleDebugShortcut()
+    {
+        if (!Application.isFocused || !Input.GetKeyDown(KeyCode.F12) ||
+            ConsoleWidget.Instance?.IsEnabled() == true)
+            return;
+
+        bool enable = !(DebugPenitentHitKill.GodMode && DebugPenitentHitKill.Enabled && DebugMapTeleport.Enabled);
+        DebugPenitentHitKill.GodMode = enable;
+        DebugPenitentHitKill.UpdateGodMode();
+        DebugPenitentHitKill.Enabled = enable;
+        DebugMapTeleport.SetEnabled(enable);
+        Main.Multiplayer.NotificationManager.DisplayNotification(enable
+            ? "God mode, one-hit kills and teleport enabled."
+            : "God mode, one-hit kills and teleport disabled.");
+    }
+#endif
 
     [HarmonyPrefix]
     [HarmonyPatch(typeof(ConsoleWidget), "CheckConsoleKeys")]

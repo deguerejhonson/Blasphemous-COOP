@@ -52,8 +52,8 @@ internal static class BurntFaceSync
     private static bool _introFinished;
     private static bool _headVisible;
     private static bool _hasPose;
-    private static bool _eyes;
-    private static float _poseAt;
+    private static bool _eyes, _previousEyes;
+    private static readonly BossPlayback.PoseTrack Timeline = new();
     private static float _nextSend;
 
     private static bool InRoom => Protocol.IsBurntFaceRoom(Core.LevelManager?.currentLevel?.LevelName) &&
@@ -245,7 +245,7 @@ internal static class BurntFaceSync
             return face;
         if (source != null && source.GetComponentInParent<BurntFaceBeamAttack>() is BurntFaceBeamAttack beam)
             return beam.BeamAttackOwner as BurntFace ?? _boss;
-        return (EnemyProjectileSync.CurrentOwner ?? EnemyProjectileSync.GetHitOwner(source)) as BurntFace;
+        return (UniversalProjectileSync.CurrentOwner ?? UniversalProjectileSync.GetHitOwner(source)) as BurntFace;
     }
 
     [HarmonyPatch]
@@ -264,7 +264,7 @@ internal static class BurntFaceSync
                 return false;
             if (IsAuthority(owner))
             {
-                __state = projectile => EnemyProjectileSync.ObserveBossProjectile(owner, projectile);
+                __state = projectile => UniversalProjectileSync.ObserveBossProjectile(owner, projectile);
                 __instance.onProjectileFired += __state;
             }
             return true;
@@ -284,12 +284,14 @@ internal static class BurntFaceSync
         _boss = boss;
         if (IntroRunning || !EnemySync.IsRoomSyncActive)
             return;
+        if (!IsAuthority(boss))
+            while (Timeline.TryTake(out var bytes)) ReadPose(bytes);
         float now = Time.unscaledTime;
         if (IsAuthority(boss))
         {
             if (now >= _nextSend)
             {
-                _nextSend = now + PoseInterval;
+                _nextSend = BossPlayback.NextCapture(_nextSend, now, PoseInterval);
                 SendPose(boss.Behaviour);
             }
         }
@@ -304,12 +306,13 @@ internal static class BurntFaceSync
                     ModLog.Warn($"[CoopDiag][BurntFace] Could not replay {command[2]}: {exception.GetBaseException().Message}");
                 }
             }
-            float progress = Mathf.Clamp01((now - _poseAt) / PoseInterval);
+            float progress = Timeline.Progress;
             ApplyHand(boss.Behaviour.firstHand, 0, progress);
             ApplyHand(boss.Behaviour.secondHand, 1, progress);
             var eyes = boss.Behaviour.eyesGameObject;
-            if (eyes != null && eyes.activeSelf != _eyes)
-                eyes.SetActive(_eyes);
+            bool visible = progress >= 1f ? _eyes : _previousEyes;
+            if (eyes != null && eyes.activeSelf != visible)
+                eyes.SetActive(visible);
         }
     }
 
@@ -321,8 +324,7 @@ internal static class BurntFaceSync
             WriteHand(writer, behaviour.firstHand);
             WriteHand(writer, behaviour.secondHand);
             writer.Write(behaviour.eyesGameObject != null && behaviour.eyesGameObject.activeSelf);
-            EnemySync.TrySendRoomEvent(Protocol.BurntFacePoseMessage + "/hands/" +
-                Convert.ToBase64String(bytes.ToArray()).Replace('/', '_'));
+            BossPlayback.SendPacked(Protocol.BurntFacePoseMessage + "/hands/", bytes.ToArray());
         }
     }
 
@@ -356,6 +358,8 @@ internal static class BurntFaceSync
             return;
         var next = Latest[index];
         var past = Previous[index];
+        byte flags = progress >= 1f ? next.Flags : past.Flags;
+        if ((past.Position - next.Position).sqrMagnitude > 25f && progress < 1f) progress = 0f;
         var position = Vector2.Lerp(past.Position, next.Position, progress);
         hand.transform.position = new Vector3(position.x, position.y, hand.transform.position.z);
         if (hand.spr != null)
@@ -363,11 +367,11 @@ internal static class BurntFaceSync
             var color = hand.spr.color;
             color.a = Mathf.Lerp(past.Alpha, next.Alpha, progress) / 255f;
             hand.spr.color = color;
-            hand.spr.flipX = (next.Flags & 1) != 0;
-            hand.spr.enabled = (next.Flags & 2) != 0;
+            hand.spr.flipX = (flags & 1) != 0;
+            hand.spr.enabled = (flags & 2) != 0;
         }
         if (hand.muzzleFlashAnimator != null && hand.muzzleFlashAnimator.isActiveAndEnabled)
-            hand.SetMuzzleFlash((next.Flags & 4) != 0);
+            hand.SetMuzzleFlash((flags & 4) != 0);
         if (hand.targetedBeamAttack != null)
             hand.targetedBeamAttack.transform.rotation =
                 Quaternion.Euler(0f, 0f, Mathf.LerpAngle(past.BeamAngle, next.BeamAngle, progress));
@@ -379,18 +383,21 @@ internal static class BurntFaceSync
             return;
         if (parts[1] == Protocol.BurntFaceActionMessage)
         {
-            if (parts.Length == 5 && Commands.Count < 16)
-                Commands.Enqueue(parts);
+            if (parts.Length == 5)
+                BossPlayback.ReceiveRoomEffect(parts, command =>
+                {
+                    if (InRoom && Commands.Count < 16) Commands.Enqueue(command);
+                });
             return;
         }
         if (parts.Length != 4 || parts[2] != "hands")
             return;
-        byte[] bytes;
-        try { bytes = Convert.FromBase64String(parts[3].Replace('_', '/')); }
-        catch (FormatException) { return; }
-        if (bytes.Length != 2 * HandBytes + 1)
-            return;
-        using (var reader = new BinaryReader(new MemoryStream(bytes)))
+        Timeline.Offer(parts[3], 2 * HandBytes + 1);
+    }
+
+    private static void ReadPose(byte[] bytes)
+    {
+        using (var reader = new BinaryReader(new MemoryStream(bytes, 4, bytes.Length - 4)))
         {
             var first = ReadHand(reader);
             var second = ReadHand(reader);
@@ -400,9 +407,10 @@ internal static class BurntFaceSync
             Previous[1] = _hasPose ? Latest[1] : second;
             Latest[0] = first;
             Latest[1] = second;
+            _previousEyes = _eyes;
             _eyes = reader.ReadBoolean();
+            if (!_hasPose) _previousEyes = _eyes;
         }
-        _poseAt = Time.unscaledTime;
         if (!_hasPose)
             ModLog.Info("[CoopDiag][BurntFace] Received both hand poses");
         _hasPose = true;
@@ -444,7 +452,7 @@ internal static class BurntFaceSync
     private static void SendAction(BurntFaceBehaviour behaviour, string action, string first, string second)
     {
         if (IsAuthority(behaviour.BurntFace))
-            EnemySync.TrySendRoomEvent(Protocol.BurntFaceActionMessage + "/" + action + "/" + first + "/" + second);
+            BossPlayback.SendRoomEffect(Protocol.BurntFaceActionMessage + "/" + action + "/" + first + "/" + second);
     }
 
     private static void SendHand(BurntFaceBehaviour behaviour, BurntFaceHandBehaviour hand, string action, string value = "-")
@@ -481,6 +489,7 @@ internal static class BurntFaceSync
     internal static void ClearMotion()
     {
         _boss = null;
+        Timeline.Clear();
         _hasPose = false;
         _eyes = false;
         _nextSend = 0f;

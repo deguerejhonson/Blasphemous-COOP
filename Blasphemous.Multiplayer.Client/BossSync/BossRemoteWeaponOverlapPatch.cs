@@ -1,7 +1,6 @@
 using Gameplay.GameControllers.Entities;
 using Gameplay.GameControllers.Entities.Weapon;
 using HarmonyLib;
-using Blasphemous.ModdingAPI;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -13,6 +12,10 @@ namespace Blasphemous.Multiplayer.Client.BossSync
     [HarmonyPatch(typeof(Weapon), nameof(Weapon.GetDamageableEntities))]
     internal static class BossRemoteWeaponOverlapPatch
     {
+        // Unity executes the overlap query on the main thread. Refresh once
+        // per query so a pooled weapon can still replace its child colliders.
+        private static readonly List<AttackArea> Areas = new();
+
         private static void Postfix(Weapon __instance, ref List<IDamageable> __result)
         {
             if (__instance == null || !Main.Multiplayer.NetworkManager.IsConnected ||
@@ -31,17 +34,23 @@ namespace Blasphemous.Multiplayer.Client.BossSync
             if (__result == null)
                 __result = new List<IDamageable>();
 
+            bool loaded = false;
             Players.OtherPlayerManager players = Main.Multiplayer.OtherPlayerManager;
             foreach (Players.OtherPlayerScript player in players.AllActivePlayers)
             {
-                if (player == null)
+                if (player == null || __result.Contains(player))
                     continue;
 
                 Collider2D playerCollider = player.GetComponent<Collider2D>();
                 if (playerCollider == null || !playerCollider.enabled || !playerCollider.gameObject.activeInHierarchy)
                     continue;
 
-                foreach (AttackArea attackArea in __instance.GetComponentsInChildren<AttackArea>(true))
+                if (!loaded)
+                {
+                    __instance.GetComponentsInChildren(true, Areas);
+                    loaded = true;
+                }
+                foreach (AttackArea attackArea in Areas)
                 {
                     Collider2D attackCollider = attackArea != null ? attackArea.GetComponent<Collider2D>() : null;
                     if (attackCollider == null || !attackCollider.enabled || !attackCollider.gameObject.activeInHierarchy)
@@ -50,15 +59,11 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                     if (!attackCollider.Distance(playerCollider).isOverlapped)
                         continue;
 
-                    if (!__result.Contains(player))
-                    {
-                        __result.Add(player);
-                        if (isBoss)
-                            ModLog.Info($"Boss weapon overlap included remote player {player.name}: {__instance.name}");
-                    }
+                    __result.Add(player);
                     break;
                 }
             }
+            Areas.Clear();
         }
     }
 }

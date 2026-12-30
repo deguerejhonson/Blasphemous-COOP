@@ -17,6 +17,7 @@ namespace Blasphemous.Multiplayer.Client.Audio
     internal sealed class RemotePlayerActionEffects : MonoBehaviour
     {
         private EventInstance _dash;
+        private EventInstance _parryHit;
         private EventInstance _flask;
         private EventInstance _idle;
         private HealingAura _aura;
@@ -52,6 +53,13 @@ namespace Blasphemous.Multiplayer.Client.Audio
 
             switch (action)
             {
+                case "coop/parry/hit":
+                    StartSound(ref _parryHit, PenitentAudio.ParryHitEventKey,
+                        player.VisualRoot != null ? player.VisualRoot.position : position);
+                    break;
+                case "coop/parry/stop":
+                    StopSound(ref _parryHit);
+                    break;
                 case "coop/dash/start":
                     StartSound(ref _dash, PenitentAudio.DashEventKey, position);
                     break;
@@ -211,6 +219,7 @@ namespace Blasphemous.Multiplayer.Client.Audio
         private void OnDisable()
         {
             StopSound(ref _dash);
+            StopSound(ref _parryHit);
             StopSound(ref _flask);
             StopSound(ref _idle);
             _trailUntil = 0f;

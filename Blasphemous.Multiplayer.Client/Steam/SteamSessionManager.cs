@@ -18,7 +18,7 @@ using EmbeddedRoomServer = Blasphemous.Multiplayer.Server.Server;
 namespace Blasphemous.Multiplayer.Client.Steam
 {
     /// <summary>
-    /// Steam lobby plus reliable P2P bridge to the in-process room relay.
+    /// Steam lobby and P2P bridge with separate reliable and motion channels.
     /// </summary>
     public class SteamSessionManager
     {
@@ -34,8 +34,8 @@ namespace Blasphemous.Multiplayer.Client.Steam
         private CallResult<LobbyCreated_t> _lobbyCreated;
 
         private readonly Dictionary<ulong, SimpleTcpClient> _hostPeers = new();
-        private readonly Queue<PendingPeerPacket> _pendingPeerPackets = new();
-        private readonly object _packetLock = new();
+        private readonly Dictionary<ulong, SteamPeerTraffic> _traffic = new();
+        private SteamPeerTraffic _toHost = new(false);
         private CSteamID _lobbyId;
         private CSteamID _hostId;
         private CSteamID _requestedLobby;
@@ -264,8 +264,8 @@ namespace Blasphemous.Multiplayer.Client.Steam
             if (!_inLobby || _isHost || data == null || data.Length == 0)
                 return;
 
-            if (!SteamNetworking.SendP2PPacket(_hostId, data, (uint)data.Length, EP2PSend.k_EP2PSendReliable, 0))
-                ModLog.Warn("Steam could not queue a co-op packet for the host");
+            _toHost.Push(data);
+            if (!_toHost.Flush(_hostId)) FailGuestTransport();
         }
 
         public void CloseClientP2P()
@@ -294,36 +294,61 @@ namespace Blasphemous.Multiplayer.Client.Steam
             if (!_inLobby)
                 return;
 
-            uint packetSize;
-            while (SteamNetworking.IsP2PPacketAvailable(out packetSize, 0))
+            Pump(SteamPeerTraffic.Control);
+            if (!_inLobby) return;
+            Pump(SteamPeerTraffic.Motion);
+            if (!_inLobby) return;
+            if (!_isHost)
+            {
+                if (!_toHost.Flush(_hostId)) FailGuestTransport();
+                return;
+            }
+            foreach (var id in new List<ulong>(_traffic.Keys))
+            {
+                var member = new CSteamID(id);
+                if (!IsLobbyMember(member) || !_traffic.TryGetValue(id, out var traffic)) continue;
+                if (traffic.Flush(member)) continue;
+                ModLog.Error("[CoopPing] Reliable relay queue full. Closing the affected connection.");
+                // Reserved transport-level close, outside the server protocol.
+                if (!SteamNetworking.SendP2PPacket(member, new byte[] { 0, 0, 255 }, 3,
+                    EP2PSend.k_EP2PSendReliable, SteamPeerTraffic.Control))
+                    ModLog.Warn("[CoopPing] Steam rejected the relay close notification");
+                RemovePeer(id);
+            }
+        }
+
+        private void FailGuestTransport()
+        {
+            ModLog.Error("[CoopPing] Reliable queue full. Leaving the co-op session.");
+            Main.Multiplayer.NetworkManager.Disconnect();
+        }
+
+        private void Pump(int channel)
+        {
+            int budget = channel == SteamPeerTraffic.Motion ? 256 : 512;
+            while (_inLobby && budget-- > 0 && SteamNetworking.IsP2PPacketAvailable(out uint packetSize, channel))
             {
                 if (packetSize == 0 || packetSize > 1024 * 1024)
                 {
                     ModLog.Warn("Ignored invalid Steam packet size " + packetSize);
                     break;
                 }
-
-                byte[] packet = new byte[packetSize];
-                uint bytesRead;
-                CSteamID sender;
-                if (!SteamNetworking.ReadP2PPacket(packet, packetSize, out bytesRead, out sender, 0))
+                var packet = new byte[packetSize];
+                if (!SteamNetworking.ReadP2PPacket(packet, packetSize, out uint bytesRead, out CSteamID sender, channel))
                     break;
-
-                if (bytesRead != packet.Length)
-                    Array.Resize(ref packet, (int)bytesRead);
-
+                if (bytesRead != packet.Length) Array.Resize(ref packet, (int)bytesRead);
                 if (_isHost)
-                    RelayClientPacket(sender, packet);
+                    RelayClientPacket(sender, packet, channel);
                 else if (sender == _hostId)
-                    Main.Multiplayer.NetworkManager.ReceiveP2PData(packet);
-            }
-
-            while (TryDequeuePeerPacket(out PendingPeerPacket pending))
-            {
-                if (_inLobby && _isHost && IsLobbyMember(pending.Peer) && pending.Data.Length > 0)
                 {
-                    SteamNetworking.SendP2PPacket(pending.Peer, pending.Data, (uint)pending.Data.Length,
-                        EP2PSend.k_EP2PSendReliable, 0);
+                    if (channel == SteamPeerTraffic.Control && packet.Length == 3 &&
+                        packet[0] == 0 && packet[1] == 0 && packet[2] == 255)
+                    {
+                        FailGuestTransport();
+                        return;
+                    }
+                    var frames = _toHost.Accept(packet, channel);
+                    if (frames != null) Main.Multiplayer.NetworkManager.ReceiveP2PData(frames);
                 }
             }
         }
@@ -348,7 +373,8 @@ namespace Blasphemous.Multiplayer.Client.Steam
                 catch (Exception closeError) { ModLog.Warn("Failed to close a Steam relay connection: " + closeError.Message); }
             }
             _hostPeers.Clear();
-            lock (_packetLock) _pendingPeerPackets.Clear();
+            _traffic.Clear();
+            _toHost = new SteamPeerTraffic(false);
 
             if (_embeddedServer != null)
             {
@@ -391,7 +417,7 @@ namespace Blasphemous.Multiplayer.Client.Steam
             if (!_inLobby)
                 _requestedLobby = _lobbyId;
             SteamMatchmaking.SetLobbyData(_lobbyId, "game", "BlasphemousCoop");
-            SteamMatchmaking.SetLobbyData(_lobbyId, "protocol", "1");
+            SteamMatchmaking.SetLobbyData(_lobbyId, "protocol", Protocol.NetworkVersion.ToString(CultureInfo.InvariantCulture));
             SteamMatchmaking.SetLobbyMemberLimit(_lobbyId, 4);
             ModLog.Info("Created Steam co-op lobby " + result.m_ulSteamIDLobby);
         }
@@ -522,6 +548,7 @@ namespace Blasphemous.Multiplayer.Client.Steam
                 }
             }
             _lobbyId = new CSteamID(result.m_ulSteamIDLobby);
+            _toHost = new SteamPeerTraffic(false);
             _hostId = SteamMatchmaking.GetLobbyOwner(_lobbyId);
             _inLobby = true;
             _isHost = _hostId == SteamUser.GetSteamID();
@@ -688,6 +715,12 @@ namespace Blasphemous.Multiplayer.Client.Steam
             ulong member = update.m_ulSteamIDUserChanged;
             if (member == 0 || IsLobbyMember(new CSteamID(member))) return;
 
+            RemovePeer(member);
+        }
+
+        private void RemovePeer(ulong member)
+        {
+            _traffic.Remove(member);
             if (_hostPeers.TryGetValue(member, out SimpleTcpClient peer))
             {
                 try { peer.Disconnect(); }
@@ -696,29 +729,25 @@ namespace Blasphemous.Multiplayer.Client.Steam
             }
         }
 
-        private void RelayClientPacket(CSteamID sender, byte[] packet)
+        private void RelayClientPacket(CSteamID sender, byte[] packet, int channel)
         {
             if (sender == SteamUser.GetSteamID() || !IsLobbyMember(sender))
                 return;
 
             if (!_hostPeers.TryGetValue(sender.m_SteamID, out SimpleTcpClient peer))
             {
+                if (channel != SteamPeerTraffic.Control || packet.Length < 3 ||
+                    packet[2] != (byte)Common.Enums.NetworkType.Intro) return;
                 try
                 {
                     peer = new SimpleTcpClient();
                     ulong peerId = sender.m_SteamID;
-                    peer.DataReceived += (source, message) =>
-                    {
-                        byte[] data = message.data;
-                        if (data != null && data.Length > 0)
-                        {
-                            lock (_packetLock)
-                                _pendingPeerPackets.Enqueue(new PendingPeerPacket(new CSteamID(peerId), data));
-                        }
-                    };
+                    var traffic = new SteamPeerTraffic(true);
+                    peer.DataReceived += (source, message) => traffic.Push(message.data);
                     peer.Connect("127.0.0.1", Protocol.DEFAULT_PORT);
                     peer.TcpClient.NoDelay = true;
-                    _hostPeers.Add(sender.m_SteamID, peer);
+                    _hostPeers.Add(peerId, peer);
+                    _traffic.Add(peerId, traffic);
                 }
                 catch (SocketException exception)
                 {
@@ -729,12 +758,13 @@ namespace Blasphemous.Multiplayer.Client.Steam
 
             try
             {
-                peer.Write(packet);
+                var frames = _traffic[sender.m_SteamID].Accept(packet, channel);
+                if (frames != null) peer.Write(frames);
             }
             catch (Exception exception)
             {
                 ModLog.Error("Failed to forward Steam guest packet: " + exception.Message);
-                _hostPeers.Remove(sender.m_SteamID);
+                RemovePeer(sender.m_SteamID);
             }
         }
 
@@ -750,30 +780,5 @@ namespace Blasphemous.Multiplayer.Client.Steam
             return false;
         }
 
-        private bool TryDequeuePeerPacket(out PendingPeerPacket packet)
-        {
-            lock (_packetLock)
-            {
-                if (_pendingPeerPackets.Count == 0)
-                {
-                    packet = default;
-                    return false;
-                }
-                packet = _pendingPeerPackets.Dequeue();
-                return true;
-            }
-        }
-
-        private readonly struct PendingPeerPacket
-        {
-            public CSteamID Peer { get; }
-            public byte[] Data { get; }
-
-            public PendingPeerPacket(CSteamID peer, byte[] data)
-            {
-                Peer = peer;
-                Data = data;
-            }
-        }
     }
 }

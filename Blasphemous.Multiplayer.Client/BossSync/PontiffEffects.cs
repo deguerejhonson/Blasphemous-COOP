@@ -179,7 +179,7 @@ internal static class PontiffEffects
         marker.Set(boss, hide, blockDamage);
     }
 
-    private static void Send(string payload) => Main.Multiplayer.NetworkManager.SendPlayerAudio(PontiffSync.EffectPrefix + payload);
+    private static void Send(string payload) => BossPlayback.SendEffect(PontiffSync.EffectPrefix + payload);
 
     private static string Pose(Transform transform)
     {

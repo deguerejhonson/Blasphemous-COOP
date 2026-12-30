@@ -22,7 +22,7 @@ internal struct PooledEffectVisibility
         if (_renderers == null)
             return;
         foreach (var renderer in _renderers)
-            if (renderer != null)
+            if (renderer != null && renderer.enabled)
                 renderer.enabled = false;
     }
 

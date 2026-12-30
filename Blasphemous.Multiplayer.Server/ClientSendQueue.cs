@@ -107,8 +107,40 @@ internal sealed class ClientSendQueue
         _pendingFrames--;
     }
 
+    // Called by the embedded Steam bridge too. The guest stream has no sender prefix.
+    internal static string PeriodicKey(NetworkType type, byte[] payload, bool fromServer)
+    {
+        if (type == NetworkType.Projectile)
+        {
+            if (payload.Length == 0 || payload[0] != (byte)ShotKind.Frame) return null;
+            var shot = ProjectilePacket.Decode(payload);
+            return shot == null ? null : "shot/" + shot.Version + "/" + shot.Id;
+        }
+        if (type == NetworkType.Position)
+            return fromServer ? GetStateKey(type, payload) : payload.Length == 8 ? "position" : null;
+        if (type == NetworkType.BossState && fromServer)
+            return GetBossSnapshotKey(payload);
+        if (type != NetworkType.PlayerAudio || payload.Length < 2)
+            return null;
+        int start = fromServer ? payload[0] + 1 : 0;
+        if (start >= payload.Length || payload[start] != payload.Length - start - 1)
+            return null;
+        string text = Encoding.UTF8.GetString(payload, start + 1, payload[start]);
+        if (!text.StartsWith(Protocol.CommonEnemyAudioPrefix, StringComparison.Ordinal))
+            return null;
+        var parts = text.Substring(Protocol.CommonEnemyAudioPrefix.Length).Split('/');
+        if (parts.Length < 4 || !((parts[2] == "motion" && parts.Length >= 11) ||
+            (parts.Length == 5 && (parts[2] == Protocol.ExpositoPoseMessage ||
+                parts[2] == Protocol.BurntFacePoseMessage || parts[2] == Protocol.ThreeAnguishesPoseMessage))))
+            return null;
+        string sender = fromServer ? Encoding.UTF8.GetString(payload, 1, payload[0]) : "";
+        return "motion/" + sender + "/" + string.Join("/", parts, 0, 4);
+    }
+
     private static string GetStateKey(NetworkType type, byte[] payload)
     {
+        if (type == NetworkType.Projectile)
+            return PeriodicKey(type, payload, true);
         if (type == NetworkType.PlayerAudio)
             return GetEnemySnapshotKey(payload);
         if (type == NetworkType.BossState)
@@ -152,8 +184,7 @@ internal sealed class ClientSendQueue
             position += length;
         }
 
-        const int poseBytes = 41;
-        return payload.Length - position >= poseBytes
+        return payload.Length - position >= Protocol.BossPoseBytes
             ? "boss-state/" + Convert.ToBase64String(payload, 0, position)
             : null;
     }
@@ -179,8 +210,7 @@ internal sealed class ClientSendQueue
             return null;
         string[] parts = message.Substring(Protocol.CommonEnemyAudioPrefix.Length).Split('/');
         if (parts.Length < 4 ||
-            !((parts[2] == "motion" && (parts.Length == 11 || parts.Length == 14)) ||
-              (parts[2] == "shot-frame" && (parts.Length == 15 || parts.Length == 16)) ||
+            !((parts[2] == "motion" && (parts.Length == 12 || parts.Length == 13 || parts.Length == 15 || parts.Length == 16)) ||
               (parts[2] == Protocol.ExpositoPoseMessage && parts.Length == 5) ||
               (parts[2] == Protocol.BurntFacePoseMessage && parts.Length == 5) ||
               (parts[2] == Protocol.ThreeAnguishesPoseMessage && parts.Length == 5) ||

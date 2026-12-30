@@ -1,4 +1,8 @@
+using System.Collections.Generic;
+using System.Globalization;
+using System.Reflection;
 using Framework.FrameworkCore;
+using Gameplay.GameControllers.Entities;
 using Framework.Managers;
 using Gameplay.GameControllers.AnimationBehaviours.Effects.Player;
 using Gameplay.GameControllers.Effects.Player.Dust;
@@ -26,11 +30,33 @@ namespace Blasphemous.Multiplayer.Client.Players
             if (local == null)
                 return;
 
-            switch (message.Substring(EventPrefix.Length))
+            string action = message.Substring(EventPrefix.Length);
+            if (action.StartsWith("riposte/", System.StringComparison.Ordinal))
+            {
+                string[] parts = action.Split('/');
+                if (parts.Length != 4 || !InteractableSoundSync.TryNumber(parts[1], out float x) ||
+                    !InteractableSoundSync.TryNumber(parts[2], out float y) ||
+                    !InteractableSoundSync.TryNumber(parts[3], out float z))
+                    return;
+
+                var riposte = local.ActiveRiposte;
+                var prefab = riposte != null ? riposte.RiposteEffectObject : null;
+                var template = prefab != null ? prefab.GetComponent<SimpleVFX>() : null;
+                if (template == null)
+                    return;
+
+                // Keep all six native animators without taking a slot from the local attack pool.
+                var lightning = Instantiate(template, new Vector3(x, y, z), Quaternion.identity);
+                Destroy(lightning.gameObject, Mathf.Max(1f, template.maxTTL + 0.5f));
+                lightning.OnObjectReuse();
+                return;
+            }
+
+            switch (action)
             {
                 case "parry/left":
                 case "parry/right":
-                    var dust = local.GetComponentInChildren<ParryDust>();
+                    var dust = local.GetComponentInChildren<ParryDust>(true);
                     if (dust != null)
                     {
                         var source = dust.ParryDustAnimator;
@@ -47,13 +73,13 @@ namespace Blasphemous.Multiplayer.Client.Players
                     break;
                 case "guard/left":
                 case "guard/right":
-                    var guard = local.GetComponentInChildren<GuardSlide>();
+                    var guard = local.GuardSlide;
                     var prefab = guard != null ? guard.GuardSlideImpactEffect : null;
                     if (prefab != null)
                         PlayAnimator(player, prefab.GetComponentInChildren<Animator>(true), Vector3.zero,
                             message.EndsWith("/left", System.StringComparison.Ordinal), null);
                     var effect = player.GetComponent<RemoteDefenseEffects>() ?? player.gameObject.AddComponent<RemoteDefenseEffects>();
-                    effect.StartSlideParticles(local.ParticleSystem);
+                    effect.StartSlideParticles(local.ParticleSystem, player.VisualRoot);
                     break;
                 case "stop/right":
                     var current = player.GetComponent<RemoteDefenseEffects>();
@@ -71,7 +97,7 @@ namespace Blasphemous.Multiplayer.Client.Players
 
             var visual = new GameObject("Remote defense effect");
             visual.SetActive(false);
-            visual.transform.SetParent(player.transform, false);
+            visual.transform.SetParent(player.VisualRoot != null ? player.VisualRoot : player.transform, false);
             visual.transform.localPosition = offset;
             visual.transform.localScale = source.transform.lossyScale;
             RemoteCherubRespawn.CopySprites(source.transform, visual.transform, flipped);
@@ -96,7 +122,7 @@ namespace Blasphemous.Multiplayer.Client.Players
             Destroy(visual, 2f);
         }
 
-        private void StartSlideParticles(ParticleSystem source)
+        private void StartSlideParticles(ParticleSystem source, Transform visualRoot)
         {
             if (source == null)
                 return;
@@ -108,7 +134,7 @@ namespace Blasphemous.Multiplayer.Client.Players
                     if (!(child is Transform) && !(child is ParticleSystem) && !(child is ParticleSystemRenderer))
                         return;
 
-                slideParticles = Instantiate(source, transform, false);
+                slideParticles = Instantiate(source, visualRoot != null ? visualRoot : transform, false);
                 var local = Core.Logic?.Penitent;
                 if (local != null)
                     slideParticles.transform.localPosition = source.transform.position - local.transform.position;
@@ -152,18 +178,57 @@ namespace Blasphemous.Multiplayer.Client.Players
         }
     }
 
+    // A defensive response may run inside the attacker's damage call. Only claim
+    // the exact prefab and audio path used by the local defensive ability.
+    [HarmonyPatch]
+    internal static class NativeDefenseScope
+    {
+        private static Ability _source;
+
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.DeclaredMethod(typeof(Parry), "StartParry");
+            yield return AccessTools.DeclaredMethod(typeof(GuardSlide), "OnCastStart");
+            yield return AccessTools.DeclaredMethod(typeof(ActiveRiposte), "InstantiateRiposteEffect");
+        }
+
+        private static void Prefix(Ability __instance, out Ability __state)
+        {
+            __state = _source;
+            var local = Core.Logic?.Penitent;
+            _source = local != null && __instance.EntityOwner == local &&
+                Main.Multiplayer?.NetworkManager?.IsConnected == true ? __instance : null;
+        }
+
+        private static void Finalizer(Ability __state) => _source = __state;
+
+        internal static bool OwnsSound(string path) => !string.IsNullOrEmpty(path) &&
+            ((_source is Parry parry && parry.ParryGuardFx == path) ||
+             (_source is GuardSlide slide && slide.GuardSlideSoundFx == path));
+
+        internal static bool RelaySpawn(GameObject prefab, GameObject spawned)
+        {
+            if (_source is GuardSlide slide && slide.GuardSlideImpactEffect == prefab)
+            {
+                var spark = spawned.GetComponent<SpriteRenderer>();
+                RemoteDefenseEffects.Send("guard", spark != null ? spark.flipX :
+                    slide.EntityOwner.Status.Orientation == EntityOrientation.Left);
+                return true;
+            }
+            if (_source is ActiveRiposte riposte && riposte.RiposteEffectObject == prefab)
+            {
+                Vector3 point = spawned.transform.position;
+                Main.Multiplayer.PlayerAudioSyncManager.Send(RemoteDefenseEffects.EventPrefix +
+                    string.Format(CultureInfo.InvariantCulture, "riposte/{0:R}/{1:R}/{2:R}", point.x, point.y, point.z));
+                return true;
+            }
+            return false;
+        }
+    }
+
     [HarmonyPatch(typeof(GuardSlide))]
     internal static class GuardSlideVisualPatch
     {
-        [HarmonyPostfix]
-        [HarmonyPatch("OnCastStart")]
-        private static void Start(GuardSlide __instance)
-        {
-            var local = Core.Logic?.Penitent;
-            if (local != null && __instance.EntityOwner == local)
-                RemoteDefenseEffects.Send("guard", local.Status.Orientation == EntityOrientation.Left);
-        }
-
         [HarmonyPostfix]
         [HarmonyPatch("OnCastEnd")]
         private static void Stop(GuardSlide __instance)

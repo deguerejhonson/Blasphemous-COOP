@@ -113,7 +113,7 @@ internal sealed class RemotePlayerHud : MonoBehaviour
         int offscreenRow = 0;
         foreach (PlayerStatus player in offscreenPlayers)
         {
-            var avatar = multiplayer.OtherPlayerManager.FindActivePlayer(player.Name);
+            var avatar = multiplayer.OtherPlayerManager.FindActivePlayer(player.Name, logMissing: false);
             if (!ShouldListOffscreen(player, avatar, camera))
                 continue;
 
@@ -277,9 +277,9 @@ internal sealed class RemotePlayerHud : MonoBehaviour
         var players = multiplayer.OtherPlayerManager;
         var connected = players.AllConnectedPlayers;
         offscreenPlayers.RemoveAll(player => !connected.Contains(player) ||
-            !ShouldListOffscreen(player, players.FindActivePlayer(player.Name), camera));
+            !ShouldListOffscreen(player, players.FindActivePlayer(player.Name, logMissing: false), camera));
         foreach (var player in connected)
-            if (ShouldListOffscreen(player, players.FindActivePlayer(player.Name), camera) && !offscreenPlayers.Contains(player))
+            if (ShouldListOffscreen(player, players.FindActivePlayer(player.Name, logMissing: false), camera) && !offscreenPlayers.Contains(player))
                 offscreenPlayers.Add(player);
 
         if (gameplayHud != null)

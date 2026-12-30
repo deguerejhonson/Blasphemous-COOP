@@ -79,6 +79,7 @@ namespace Blasphemous.Multiplayer.Client
             if (playerName == Main.Multiplayer.PlayerName)
                 return;
 
+            if (isDead) BossSync.BossReadiness.Forget(playerName);
             _partyDeaths[playerName] = isDead;
             if (!isDead)
             {
@@ -142,6 +143,7 @@ namespace Blasphemous.Multiplayer.Client
 
         private void ConfirmPartyWipe()
         {
+            BossSync.BossReadiness.ClearRoom();
             PartyWipeConfirmed = true;
             ModLog.Info("[CoopDeath] Party wipe detected; the server will reset enemy rooms after respawn");
         }

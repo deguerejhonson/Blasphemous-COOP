@@ -20,7 +20,6 @@ internal static class EsdrasSync
     internal const string CampaignRoom = "D08Z01S01";
     internal const string BossRushRoom = "D22Z01S05";
     internal const string BossId = "BS12";
-    internal const string ReadyMessage = "coop/esdras/ready";
     // The partner's native attack enum uses nonnegative values.
     internal const int SpearAtPoint = -1;
 
@@ -32,10 +31,8 @@ internal static class EsdrasSync
         AccessTools.FieldRefAccess<EsdrasBehaviour, BossAreaSummonAttack>("instantLightningAttack");
     private static readonly AccessTools.FieldRef<PerpetuaBehaviour, BossAreaSummonAttack> PartnerLightning =
         AccessTools.FieldRefAccess<PerpetuaBehaviour, BossAreaSummonAttack>("summonAttack");
-    private static readonly HashSet<string> ReadyPlayers = new();
 
     private static BossFightManager _fight;
-    private static bool _sentReady;
     private static bool _applyingEntrance;
     private static BossInstantProjectileAttack _visualSpear;
 
@@ -68,38 +65,7 @@ internal static class EsdrasSync
         if (BossNativePresentation.IsPlaying(fight.Boss))
             return false;
 
-        var multiplayer = Main.Multiplayer;
-        if (!multiplayer.SteamSessionManager.IsHost)
-        {
-            if (!_sentReady)
-            {
-                multiplayer.NetworkManager.SendPlayerAudio(ReadyMessage);
-                _sentReady = true;
-            }
-            return true;
-        }
-
-        foreach (var player in multiplayer.OtherPlayerManager.AllConnectedPlayers)
-        {
-            if (player == null || player.Team != multiplayer.PlayerTeam ||
-                multiplayer.WorldResetManager.IsTeammateDead(player.Name))
-                continue;
-            if (player.CurrentScene != CurrentRoom || player.IsWatchingOtherRoom || !ReadyPlayers.Contains(player.Name))
-                return false;
-        }
-        return true;
-    }
-
-    internal static void ReceiveReady(string playerName)
-    {
-        if (!InCoop || !Main.Multiplayer.SteamSessionManager.IsHost)
-            return;
-
-        var multiplayer = Main.Multiplayer;
-        var player = multiplayer.OtherPlayerManager.FindConnectedPlayer(playerName);
-        if (player != null && player.Team == multiplayer.PlayerTeam && player.CurrentScene == CurrentRoom &&
-            !player.IsWatchingOtherRoom && ReadyPlayers.Add(playerName))
-            ModLog.Info($"[CoopDiag][Esdras] {playerName} reached the native combat transition");
+        return BossReadiness.Check(fight);
     }
 
     private static PerpetuaFightSpawner GetSummoner(BossFightManager fight) =>
@@ -238,15 +204,13 @@ internal static class EsdrasSync
                 __result == null || FindLightningOwner(__instance) is not Enemy owner)
                 return;
 
-            EnemyProjectileSync.RetireNativeEffect(__result);
-            EnemyProjectileSync.ObserveNativeEffect(owner, __result, __0, fastParticles: true);
+            UniversalProjectileSync.RetireNativeEffect(__result);
+            UniversalProjectileSync.ObserveNativeEffect(owner, __result, __0, fastParticles: true, immediate: true);
         }
     }
 
     internal static void ClearRoom()
     {
         _fight = null;
-        _sentReady = false;
-        ReadyPlayers.Clear();
     }
 }

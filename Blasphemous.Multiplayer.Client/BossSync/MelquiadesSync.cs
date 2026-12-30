@@ -26,19 +26,6 @@ internal static class MelquiadesSync
     internal const string HeadPartSuffix = ":head";
     internal const byte HeadSpriteFrame = 64;
 
-    private sealed class ReplicaPart
-    {
-        internal RemoteTransformSmoother Motion;
-        internal float ReceivedAt = float.NegativeInfinity;
-        internal readonly Queue<PartFrame> Frames = new();
-    }
-
-    private struct PartFrame
-    {
-        internal float Time;
-        internal BossSyncManager.BossState State;
-    }
-
     private struct AnimatorSettings
     {
         internal bool FireEvents;
@@ -59,7 +46,6 @@ internal static class MelquiadesSync
 
     private static readonly Queue<PendingEffect> PendingEffects = new();
     private static readonly List<BossChoreographySync.BossPart> Parts = new();
-    private static readonly Dictionary<Transform, ReplicaPart> Playback = new();
     private static readonly Dictionary<Animator, AnimatorSettings> Animators = new();
     private static readonly Dictionary<Collider2D, bool> Colliders = new();
     private static BejeweledSaintHead _rig;
@@ -182,39 +168,8 @@ internal static class MelquiadesSync
 
     internal static void ApplyHostPart(BossChoreographySync.BossPart part, BossSyncManager.BossState state)
     {
-        if (!Playback.TryGetValue(part.Transform, out var replica))
-        {
-            var motion = part.Transform.GetComponent<RemoteTransformSmoother>() ??
-                part.Transform.gameObject.AddComponent<RemoteTransformSmoother>();
-            motion.SetManualUpdate(true);
-            Playback.Add(part.Transform, replica = new ReplicaPart { Motion = motion });
-        }
-
-        if (replica.ReceivedAt != state.ReceivedAt)
-        {
-            replica.ReceivedAt = state.ReceivedAt;
-            bool reset = replica.Motion.SetSnapshotTarget(state.Position, state.Rotation,
-                part.Transform.localScale, localPosition: false, sampleInterval: BossSyncManager.StateSendInterval,
-                interpolationDelay: 0.08f, snapDistance: 4f, receivedAt: state.ReceivedAt, extrapolate: false);
-            if (reset)
-            {
-                replica.Frames.Clear();
-                ApplyVisual(part, state);
-            }
-            else
-            {
-                replica.Frames.Enqueue(new PartFrame { Time = replica.Motion.LatestSampleTime, State = state });
-                if (replica.Frames.Count > 8)
-                    replica.Frames.Dequeue();
-            }
-        }
-
-        replica.Motion.Advance();
-        PartFrame? displayed = null;
-        while (replica.Frames.Count > 0 && replica.Frames.Peek().Time <= replica.Motion.RenderTime)
-            displayed = replica.Frames.Dequeue();
-        if (displayed.HasValue)
-            ApplyVisual(part, displayed.Value.State);
+        part.Transform.SetPositionAndRotation(state.Position, state.Rotation);
+        ApplyVisual(part, state);
     }
 
     private static void ApplyVisual(BossChoreographySync.BossPart part, BossSyncManager.BossState state)
@@ -239,8 +194,7 @@ internal static class MelquiadesSync
         if (animator != null && animator.isActiveAndEnabled && animator.runtimeAnimatorController != null &&
             state.AnimationHash != 0 && animator.HasState(0, state.AnimationHash))
         {
-            animator.Play(state.AnimationHash, 0, state.AnimationTime);
-            animator.Update(0f);
+            BossPlayback.ApplyReplicaPhase(animator, state.AnimationHash, state.AnimationTime);
         }
         if (part.Sprite != null && (state.Visual & 8) != 0)
         {
@@ -415,7 +369,7 @@ internal static class MelquiadesSync
 
     private static void SendEffect(string effect)
     {
-        Main.Multiplayer.NetworkManager.SendPlayerAudio(Protocol.MelquiadesEffectPrefix + CurrentRoom + "/" + effect);
+        BossPlayback.SendEffect(Protocol.MelquiadesEffectPrefix + CurrentRoom + "/" + effect);
         ModLog.Info($"[CoopDiag][Melquiades] Sent {effect}");
     }
 
@@ -559,11 +513,7 @@ internal static class MelquiadesSync
                     entry.Key.enabled = entry.Value.Enabled;
                 }
             }
-        foreach (var playback in Playback.Values)
-            if (playback.Motion != null)
-                playback.Motion.Stop();
         Animators.Clear();
-        Playback.Clear();
         _replica = null;
     }
 }

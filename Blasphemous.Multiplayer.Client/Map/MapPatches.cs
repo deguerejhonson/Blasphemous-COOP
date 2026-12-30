@@ -29,6 +29,9 @@ namespace Blasphemous.Multiplayer.Client.Map
 
             try
             {
+#if COOP_DEBUG_TOOLS
+                multiplayer.MapManager.QueueDiscoveryUpdate();
+#endif
                 multiplayer.MapManager.RefreshMap(__instance);
                 PersonalCherubSync.RefreshMapCounter(__instance);
             }
@@ -78,6 +81,10 @@ namespace Blasphemous.Multiplayer.Client.Map
         private Texture2D arrowTexture;
         private int visible;
         private bool mapVisible;
+#if COOP_DEBUG_TOOLS
+        private float nextDiagnosticAt;
+        private string lastDiagnostic;
+#endif
 
         private void Awake() => widget = GetComponent<NewMapMenuWidget>();
 
@@ -85,12 +92,71 @@ namespace Blasphemous.Multiplayer.Client.Map
 
         internal void SetMapVisible(bool value)
         {
+            if (mapVisible != value)
+                Trace(value ? "Map opened" : "Map closed");
             mapVisible = value;
+#if COOP_DEBUG_TOOLS
+            nextDiagnosticAt = 0f;
+#endif
             if (!value)
                 HideIndicators();
         }
 
+        [System.Diagnostics.Conditional("COOP_DEBUG_TOOLS")]
+        internal void Trace(string message)
+        {
+#if COOP_DEBUG_TOOLS
+            if (lastDiagnostic == message)
+                return;
+            lastDiagnostic = message;
+            ModLog.Info("[CoopDiag][MapArrow] " + message);
+#endif
+        }
 
+#if COOP_DEBUG_TOOLS
+        internal bool SampleDiagnostics()
+        {
+            float now = Time.unscaledTime;
+            if (now < nextDiagnosticAt)
+                return false;
+            nextDiagnosticAt = now + 0.5f;
+            return true;
+        }
+
+        internal void AppendRenderDiagnostics(System.Text.StringBuilder summary)
+        {
+            if (visible == 0 || overlayCanvas == null)
+                return;
+
+            var indicator = indicators[0];
+            var rootCanvas = overlayCanvas.rootCanvas;
+            int layerId = layer.gameObject.layer;
+            summary.Append("layers=").Append(layerId).Append('/').Append(indicator.Portrait.gameObject.layer)
+                .Append('/').Append(indicator.Arrow.gameObject.layer).Append(" order=").Append(overlayCanvas.sortingOrder);
+            if (rootCanvas != null)
+            {
+                Rect pixelRect = rootCanvas.pixelRect;
+                Rect displayed = RectTransformUtility.PixelAdjustRect(indicator.Portrait.rectTransform, rootCanvas);
+                var texture = indicator.Portrait.texture as Texture2D;
+                summary.Append(" render=").Append(rootCanvas.renderMode)
+                    .Append(" canvasPx=").Append(pixelRect.width).Append('x').Append(pixelRect.height)
+                    .Append(" scale=").Append(rootCanvas.scaleFactor)
+                    .Append(" iconPx~=").Append(displayed.width * rootCanvas.scaleFactor).Append('x')
+                    .Append(displayed.height * rootCanvas.scaleFactor)
+                    .Append(" texture=").Append(texture != null ? texture.width + "x" + texture.height : "none")
+                    .Append(" mips=").Append(texture != null ? texture.mipmapCount : 0);
+            }
+            var camera = rootCanvas?.worldCamera;
+            if (camera != null)
+            {
+                summary.Append(" camera=").Append(camera.name).Append(" cameraPx=")
+                    .Append(camera.pixelWidth).Append('x').Append(camera.pixelHeight)
+                    .Append(" mask=0x").Append(camera.cullingMask.ToString("X8"));
+                if (camera.targetTexture != null)
+                    summary.Append(" targetPx=").Append(camera.targetTexture.width).Append('x').Append(camera.targetTexture.height);
+            }
+        }
+#endif
 
         private void LateUpdate()
         {
