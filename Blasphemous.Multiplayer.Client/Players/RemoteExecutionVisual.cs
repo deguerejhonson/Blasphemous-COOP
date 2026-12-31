@@ -1,3 +1,4 @@
+using Blasphemous.ModdingAPI;
 using Blasphemous.Multiplayer.Client.Audio;
 using FMOD.Studio;
 using Framework.Managers;
@@ -22,17 +23,31 @@ namespace Blasphemous.Multiplayer.Client.Players
 
         private static void Postfix(Execution __instance, bool __0, bool ___PlayOnUse, float ___soundDelay)
         {
+            // ShowPlayer runs synchronously before KillEntity and the native USED trigger.
+            // A failed relay must never abort that coroutine with the player already hidden.
+            try
+            {
+                RelayVisibility(__instance, __0, ___PlayOnUse, ___soundDelay);
+            }
+            catch (Exception error)
+            {
+                ModLog.Warn($"[CoopExecution] Visual relay failed: {error.Message}");
+            }
+        }
+
+        private static void RelayVisibility(Execution execution, bool show, bool playOnUse, float soundDelay)
+        {
             var multiplayer = Main.Multiplayer;
-            if (multiplayer?.NetworkManager.IsConnected != true || !IsLocalExecution(__instance))
+            if (multiplayer?.NetworkManager?.IsConnected != true || !IsLocalExecution(execution))
                 return;
 
-            if (__0)
+            if (show)
             {
                 Send("finish");
                 return;
             }
 
-            var animator = InteractorAnimator?.GetValue(__instance) as Animator;
+            var animator = InteractorAnimator?.GetValue(execution) as Animator;
             var controller = animator != null ? animator.runtimeAnimatorController : null;
             if (controller != null)
             {
@@ -42,8 +57,8 @@ namespace Blasphemous.Multiplayer.Client.Players
                     point.x, point.y, point.z, renderer != null && renderer.flipX ? "1" : "0", controller.name));
             }
 
-            if (___PlayOnUse)
-                InteractableSoundSync.Send(__instance.ActivationSound, ___soundDelay, __instance.transform.position, false);
+            if (playOnUse)
+                InteractableSoundSync.Send(execution.ActivationSound, soundDelay, execution.transform.position, false);
         }
 
         internal static bool IsLocalExecution(Execution execution) =>
@@ -113,11 +128,16 @@ namespace Blasphemous.Multiplayer.Client.Players
             animator.runtimeAnimatorController = source.runtimeAnimatorController;
             animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
             animator.fireEvents = false;
+            visual.SetActive(true);
+            Destroy(visual, 20f);
+            if (!EnemyExecutionSync.CanTriggerUse(animator))
+            {
+                Destroy(visual);
+                return;
+            }
+            animator.SetTrigger("USED");
             effect.player = player;
             player.SuppressBodyForInteractionVisual();
-            visual.SetActive(true);
-            animator.SetTrigger("USED");
-            Destroy(visual, 20f);
         }
 
         private static Animator FindAnimator(string controller)

@@ -65,6 +65,9 @@ namespace Blasphemous.Multiplayer.Client
         {
             if (Main.Multiplayer.NetworkManager.IsConnected)
             {
+#if COOP_DEBUG_TOOLS
+                Players.WallJumpRecovery.LogRest(local: true);
+#endif
                 Main.Multiplayer.NetworkManager.SendWorldReset(0);
             }
         }
@@ -107,6 +110,9 @@ namespace Blasphemous.Multiplayer.Client
                 return;
             }
 
+#if COOP_DEBUG_TOOLS
+            Players.WallJumpRecovery.LogRest(local: false);
+#endif
             ModLog.Info($"Received shared world reset from {playerName} (reason {reason})");
         }
 

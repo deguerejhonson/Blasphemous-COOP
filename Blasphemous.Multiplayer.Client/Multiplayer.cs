@@ -136,6 +136,7 @@ public class Multiplayer : BlasMod, ISlotPersistentMod<MultiplayerSlotData>, IGl
             (wasConnected || GuestWorldBaseline.Ready);
 
         PingManager.Reset();
+        WallJumpRecovery.Clear();
         EnemySync.ResetSessionState();
         GuestWorldBaseline.RestorePersonal(reloadRoom: !_leavingSave && !returnGuestToMenu);
         if (returnGuestToMenu)
@@ -148,6 +149,7 @@ public class Multiplayer : BlasMod, ISlotPersistentMod<MultiplayerSlotData>, IGl
         PenitentAbilityAudio.ClearRoom();
         PenitentAbilityExtras.ClearRoom();
         EnemySync.ClearRoom();
+        EnemyScaling.Refresh(0);
         WorldMovementSync.ClearTrips();
         WorldMovementSync.ClearRoomState();
         ElevatorDiagnostics.ClearRoomState();
@@ -236,11 +238,13 @@ public class Multiplayer : BlasMod, ISlotPersistentMod<MultiplayerSlotData>, IGl
     protected override void OnLevelUnloaded(string oldLevel, string newLevel)
     {
         GuiltSync.RoomUnloaded();
+        WallJumpRecovery.Clear();
         PenitentSkillVisualSync.ClearRoom();
         PenitentParticleSync.ClearRoom();
         PenitentAbilityAudio.ClearRoom();
         PenitentAbilityExtras.ClearRoom();
         EnemySync.LeaveRoom(oldLevel);
+        EnemyScaling.Refresh(0);
         RoomPassageSync.ClearRoom();
         WorldMovementSync.OnRoomUnloading(oldLevel, newLevel);
         ElevatorDiagnostics.ClearRoomState();
@@ -269,6 +273,8 @@ public class Multiplayer : BlasMod, ISlotPersistentMod<MultiplayerSlotData>, IGl
 #if COOP_DEBUG_TOOLS
         CoopFrameTiming.Queue.Add(startQueue);
 #endif
+        EnemyScaling.Refresh(CurrentlyInLevel && NetworkManager.IsConnected
+            ? OtherPlayerManager.ConnectedTeammates(PlayerTeam) : 0);
         GuestWorldBaseline.UpdateReturn();
 #if COOP_DEBUG_TOOLS
         CoopConsoleInput.ToggleDebugShortcut();
@@ -276,6 +282,7 @@ public class Multiplayer : BlasMod, ISlotPersistentMod<MultiplayerSlotData>, IGl
         DebugPenitentHitKill.UpdateGodMode();
 #endif
         GuiltSync.Update();
+        WallJumpRecovery.CheckLanding();
 #if COOP_DEBUG_TOOLS
         long startVfx = System.Diagnostics.Stopwatch.GetTimestamp();
 #endif

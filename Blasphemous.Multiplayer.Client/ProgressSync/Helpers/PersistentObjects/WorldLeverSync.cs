@@ -3,6 +3,7 @@ using Blasphemous.ModdingAPI;
 using HarmonyLib;
 using Framework.Managers;
 using Tools.Level.Interactables;
+using Tools.Level.Actionables;
 using UnityEngine;
 
 namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers.PersistentObjects;
@@ -38,6 +39,14 @@ internal static class WorldLeverSync
         return path;
     }
 
+    [HarmonyPostfix, HarmonyPatch(typeof(Lever), "SetCurrentPersistentState")]
+    private static void RestoreTargets(Lever __instance, bool __runOriginal)
+    {
+        if (__runOriginal && __instance.Consumed && !__instance.CanBeConsumed() && Enabled &&
+            IsWorldLever(__instance))
+            WorldShortcutSync.RestoreLeverTargets(__instance, Targets(__instance));
+    }
+
     private static bool CanSend(Lever lever) => Enabled && IsWorldLever(lever) &&
         !Main.Multiplayer.ProgressManager.CurrentlyUpdatingProgress;
 
@@ -56,6 +65,20 @@ internal static class WorldLeverSync
 #endif
         }
     }
+
+    // TriggerReceiver.Use also runs its entire target list synchronously.
+    // Share the receiver once and keep the child records for late arrivals.
+    [HarmonyPrefix, HarmonyPatch(typeof(TriggerReceiver), "ActivateActionable")]
+    private static void BeforeReceiver(TriggerReceiver __instance, out bool __state)
+    {
+        __state = RecordingLinkedProgress;
+        if (Enabled && !Main.Multiplayer.ProgressManager.CurrentlyUpdatingProgress &&
+            WorldShortcutSync.IsMapped(__instance))
+            RecordingLinkedProgress = true;
+    }
+
+    [HarmonyFinalizer, HarmonyPatch(typeof(TriggerReceiver), "ActivateActionable")]
+    private static void AfterReceiver(bool __state) => RecordingLinkedProgress = __state;
 
     [HarmonyPrefix, HarmonyPatch(typeof(Lever), "InteractionEnd")]
     private static void BeforeEnd(Lever __instance, out bool __state)

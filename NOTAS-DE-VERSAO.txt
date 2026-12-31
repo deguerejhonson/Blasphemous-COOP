@@ -1,5 +1,5 @@
 Blasphemous Co-op | Notas de versão
-Versão 2.8.63 | Protocolo de rede 16
+Versão 2.8.68 | Protocolo de rede 16
 Base de desenvolvimento 2.8.55. O teste de projéteis na 2.8.57 teve resultado parcial. A 2.8.58 exige a atualização dos dois clientes e do servidor. As mudanças de fluidez e parry aguardam teste em coop.
 
 Histórico consolidado por assunto. O resultado mais recente de cada problema substitui os registros anteriores sobre o mesmo caso.
@@ -38,6 +38,20 @@ CONFIRMADO EM COOP
 
 
 CORREÇÕES QUE AINDA PRECISAM DE TESTE EM COOP
+
+- Dificuldade cooperativa. Cada colega conectado à equipe acrescenta 75% da vida e 15% do dano originais aos inimigos comuns, especiais e chefes, mesmo quando o grupo se divide entre salas. Com dois, três e quatro jogadores, a vida passa a 175%, 250% e 325% e o dano a 115%, 130% e 145%. Entradas e saídas preservam a porcentagem de vida restante. O bônus de dano incide nos golpes atribuídos a inimigos antes das reduções e do arredondamento do jogo. A penitência com vida em orbes mantém a regra nativa.
+
+- Descanso compartilhado no Prie Dieu. Quem observava a sala podia continuar vendo o mundo anterior até o colega fechar o menu. A fonte agora envia o aviso quando o jogo recria os inimigos, tanto na primeira ativação quanto nos descansos seguintes. Também libera pontos de inimigos destruídos ainda marcados como ocupados e limpa o registro local dos quebráveis. O descanso mantém os encontros protegidos e o progresso individual de cada jogador.
+
+- Perda de itens após queda da conexão. Um convidado relatou perder aquisições quando não descansava no Prie Dieu. Na sessão Steam, o mod bloqueava a gravação nativa para proteger o save pessoal e só tentava gravar os ganhos ao sair. A fonte em desenvolvimento agora salva as mudanças pessoais quando o jogo grava a sala de saída. Mantém o ponto de retorno, o mapa e a história do próprio convidado. Se o jogo processar a desconexão antes da troca de sala, o mod ainda tenta salvar os ganhos recentes. Aguarda teste em coop.
+
+- Inimigos invisíveis ao carregar uma área. Um jogador relatou que às vezes conseguia acertar inimigos que não via. Na fonte em desenvolvimento, receber a vida antes da primeira pose preserva a imagem nativa. A pose do executor agora informa também a transparência. Ao pausar a animação remota de BellGhost e PontiffHusk, o mod evita que a pausa torne o inimigo transparente. A sala e os inimigos do relato ainda são desconhecidos. Aguarda reprodução e teste em coop.
+
+- Execuções de inimigos. Na 2.8.64, o convidado voltou a desaparecer e perder o controle ao executar o inimigo da roda (WheelCarrier). A fonte em teste sincroniza o nocaute antes do comando de interação. Cada PC usa o objeto nativo do inimigo para o aviso de execução e a animação. O mod verifica o alvo, os sensores e o animador antes de ocultar o Penitente. A rotina nativa conclui a execução e devolve o controle. Na 2.8.65, o WheelCarrier podia ficar vivo para um jogador após a execução pelo outro. Na 2.8.66, o registro da sala D01Z01S01 confirmou a morte nativa por execução, mas o mod recriou os dois pontos da variante regular ao voltar. A fonte agora usa a mesma vida para as variantes de tutorial e regular em cada posição, respeita a escolha do jogo e remove o alvo morto no PC responsável pela sala após uma execução remota. A correção do reaparecimento aguarda teste em coop.
+
+- Salto na parede. Um jogador relatou que o salto às vezes voltava após o descanso no Prie Dieu e então falhava para o colega. A animação remota de desembainhar a espada podia interferir na trava local PLAYER_LOGIC. A fonte isola essa animação e trata a perda do salto após um golpe ou uma saída interrompida da parede. A recuperação aguarda o personagem voltar ao chão em repouso ou corrida. A relação com o descanso ainda precisa de reprodução em coop.
+
+- Habilidades da Mea Culpa do convidado. Um jogador relatou que deixou de conseguir comprar habilidades. Pela Steam, o primeiro carregamento recria o Penitente e podia deixá-lo com nível e Lágrimas iniciais, mesmo com altares já usados. A fonte em desenvolvimento prepara os atributos e a árvore pessoal para essa primeira sala e impede que um nível menor de Mea Culpa ou Força substitua o original na saída. Em conexão direta, o uso dos sete altares e as compras também são individuais. A causa do relato ainda depende de reprodução em coop. A correção não recupera automaticamente níveis perdidos em saves antigos.
 
 - Ping do convidado. Um jogador relatou oscilações de 100–200 ms até milhares de milissegundos, com o anfitrião estável. A fonte mede o tempo real de ida e volta e reinicia a média por conexão. A ponte Steam separa os comandos confiáveis das posições e poses periódicas. O primeiro estado visual, as transições, os contatos de projéteis e o encerramento dos efeitos permanecem ordenados. Há limite por conexão, repetição em caso de recusa de envio confiável e registro [CoopPing] para filas ou atrasos. Falta medir o efeito em partida.
 
@@ -135,7 +149,7 @@ PENDÊNCIAS DE INVESTIGAÇÃO
   No protocolo 12, o elevador é o primeiro mecanismo do UniversalWorldSync. O servidor reserva a viagem antes de iniciar o movimento nativo e mantém um único andar confirmado e um destino para as duas salas. Se o piloto sair, o mecanismo conclui o percurso no destino reservado. As alavancas da sala principal usam o andar confirmado e os desbloqueios das máscaras. Falta repetir os testes dos dois lados, inclusive com chamadas simultâneas e entrada ou saída durante a viagem.
 
 
-- Alavancas do mundo. A escada acionada por uma alavanca não desceu para o observador. Na fonte ativa, os jogadores na mesma sala executam os acionamentos e os eventos nativos das alavancas comuns. Falta retestar a escada, outros mecanismos e a entrada posterior na sala.
+- Atalhos do mundo. O observador podia ver a alavanca acionada e ainda precisar abrir a passagem. A fonte inclui a escada dos esgotos em D01Z05S20, o portão de D01Z05S23, seis paredes persistentes, as duas portas da cela 23 e o sinal de abertura entre D20Z01S06 e D20Z01S07. Em 14 salas, o mod também confere o estado da passagem quando um colega abre o outro lado depois do carregamento. Dispositivos acionados por golpe usam a ação nativa com seus alvos. Uma atualização repetida não deve fechar a escada ou o portão. A entrada posterior usa o estado nativo da passagem e das pontes ligadas à parede, sem repetir a quebra. Na 2.8.65, a passagem física em D01Z05S02 só abriu para o convidado depois de recarregar a sala. A fonte agora verifica os dois grupos de objetos dessa passagem. Nas demais passagens cadastradas, usa os alvos e valores do estado nativo para atualizar a ativação de objetos, as camadas de colisão e a posição dos bloqueios na sala carregada. Correção pendente de teste em coop.
 
 
 - Escadas (teste 6). A entrada e a saída pelo topo continuam em investigação.

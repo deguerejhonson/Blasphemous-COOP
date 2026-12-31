@@ -48,7 +48,7 @@ internal static class PersonalPickupSync
     };
     private static readonly string[] PersonalNpcFlagPrefixes =
     {
-        "NACIMIENTO_", "CANDELARIA_", "JAILED_", "DAGGER_ENCOUNTER_", "BAPTISMAL_", "SWORD_UPGRADED_MC"
+        "NACIMIENTO_", "CANDELARIA_", "JAILED_", "DAGGER_ENCOUNTER_", "BAPTISMAL_"
     };
 
     internal static bool IsPersonalQuestItem(string id) => IsVessel(id) || UpgradeItems.Contains(id);
@@ -60,6 +60,7 @@ internal static class PersonalPickupSync
         flag != null && (flag.Equals("DEOSGRACIAS_CUTSCENE_PLAYED", StringComparison.OrdinalIgnoreCase) ||
             flag.Equals("DAGGER_CUTSCENE_FINISHED", StringComparison.OrdinalIgnoreCase) ||
             flag.Equals("MEACULPA_CUTSCENE_PLAYED", StringComparison.OrdinalIgnoreCase) ||
+            flag.StartsWith("SWORD_UPGRADED_MC", StringComparison.OrdinalIgnoreCase) ||
             (flag.Length == "CONFESSOR_1_ARENACOMPLETED".Length &&
              flag.StartsWith("CONFESSOR_", StringComparison.OrdinalIgnoreCase) &&
              flag[10] >= '1' && flag[10] <= '7' &&
@@ -92,22 +93,31 @@ internal static class PersonalPickupSync
         return hostQuestItems.Where(id => !IsPersonalQuestItem(id)).Concat(personalItems).ToArray();
     }
 
-    internal static void PrepareGuestUpgrades(NativeSnapshot personal, NativeSnapshot host)
+    // Steam sends only world managers. Seed the first room locally, since the outgoing
+    // room save is suppressed and the game will instantiate a new Penitent.
+    internal static void PrepareGuestUpgrades(NativeSnapshot personal, NativeSnapshot session)
     {
-        var stats = Core.Logic?.Penitent?.Stats;
-        string statsId = stats?.GetPersistenID();
-        if (string.IsNullOrEmpty(statsId) || !host.commonElements.TryGetValue(statsId, out var baseline) ||
-            baseline is not EntityStats.StatsPersistenceData hostStats || hostStats.permanetBonus == null)
-            return;
+        string statsId = Core.Logic.Penitent.Stats.GetPersistenID();
+        string skillsId = Core.SkillManager.GetPersistenID();
+        if (!personal.commonElements.TryGetValue(statsId, out var savedStats) ||
+            savedStats is not EntityStats.StatsPersistenceData stats ||
+            stats.permanetBonus == null || stats.currentValues == null ||
+            !stats.permanetBonus.ContainsKey(EntityStats.StatsTypes.MeaCulpa) ||
+            !stats.currentValues.ContainsKey(EntityStats.StatsTypes.Purge) ||
+            !personal.commonElements.TryGetValue(skillsId, out var savedSkills) ||
+            savedSkills is not SkillManager.SkillsPersistenceData skills || skills.Skills == null)
+            throw new InvalidOperationException("Missing personal stats or skills for Steam arrival.");
 
-        personal.commonElements.TryGetValue(statsId, out var saved);
-        var personalStats = saved as EntityStats.StatsPersistenceData ??
-            stats.GetCurrentPersistentState(string.Empty, true) as EntityStats.StatsPersistenceData;
-        if (personalStats?.permanetBonus == null)
-            return;
-
-        foreach (var stat in PersonalStatUpgrades)
-            hostStats.permanetBonus[stat] = personalStats.permanetBonus.TryGetValue(stat, out float value) ? value : 0f;
+        // Keep mutable session data separate from the original slot restored on disconnect.
+        session.commonElements[statsId] = new EntityStats.StatsPersistenceData
+        {
+            permanetBonus = new Dictionary<EntityStats.StatsTypes, float>(stats.permanetBonus),
+            currentValues = new Dictionary<EntityStats.StatsTypes, float>(stats.currentValues)
+        };
+        session.commonElements[skillsId] = new SkillManager.SkillsPersistenceData
+        {
+            Skills = new Dictionary<string, bool>(skills.Skills, skills.Skills.Comparer)
+        };
     }
 
     private static IEnumerable<string> InventoryOwnershipFlags()
@@ -132,7 +142,8 @@ internal static class PersonalPickupSync
             host.Remove(flag);
     }
 
-    internal static bool MergePersonalUpgrades(NativeSnapshot personal, InventoryData sessionInventory)
+    internal static bool MergePersonalUpgrades(NativeSnapshot personal, InventoryData sessionInventory,
+        NativeSnapshot captured)
     {
         if (sessionInventory?.ownQuestItems == null ||
             !personal.commonElements.TryGetValue(sessionInventory.UniqId, out var original) ||
@@ -144,9 +155,13 @@ internal static class PersonalPickupSync
         if (flags?.flags == null || Core.Events == null)
             return false;
 
+        var sessionFlags = captured != null ? GetFlags(captured) :
+            Core.Events.GetCurrentPersistentState(string.Empty, true) as EventManager.FlagPersistenceData;
+        if (sessionFlags?.flags == null)
+            return false;
         foreach (string flag in VesselFlags)
         {
-            if (!FlagSet(flags.flags, flag) && Core.Events.GetFlag(flag))
+            if (!FlagSet(flags.flags, flag) && FlagSet(sessionFlags.flags, flag))
             {
                 flags.flags[flag] = true;
                 changed = true;
@@ -165,7 +180,6 @@ internal static class PersonalPickupSync
             }
         }
 
-        var sessionFlags = Core.Events.GetCurrentPersistentState(string.Empty, true) as EventManager.FlagPersistenceData;
         var personalFlagIds = PersonalShopFlags(sessionFlags).Concat(InventoryOwnershipFlags())
             .Distinct(StringComparer.OrdinalIgnoreCase);
         foreach (string flag in personalFlagIds)
@@ -188,7 +202,12 @@ internal static class PersonalPickupSync
         }
 
         var stats = Core.Logic?.Penitent?.Stats;
-        if (stats?.GetCurrentPersistentState(string.Empty, true) is EntityStats.StatsPersistenceData sessionStats &&
+        NativeData current = null;
+        if (captured == null)
+            current = stats?.GetCurrentPersistentState(string.Empty, true);
+        else if (stats != null)
+            captured.commonElements.TryGetValue(stats.GetPersistenID(), out current);
+        if (current is EntityStats.StatsPersistenceData sessionStats &&
             personal.commonElements.TryGetValue(stats.GetPersistenID(), out var saved) &&
             saved is EntityStats.StatsPersistenceData personalStats)
         {
@@ -213,6 +232,10 @@ internal static class PersonalPickupSync
         if (personal.permanetBonus == null || session.permanetBonus == null ||
             !session.permanetBonus.TryGetValue(stat, out float latest) ||
             (personal.permanetBonus.TryGetValue(stat, out float before) && before == latest))
+            return false;
+
+        // A disconnect during a room load can expose the new body's default stats.
+        if ((stat == EntityStats.StatsTypes.MeaCulpa || stat == EntityStats.StatsTypes.Strength) && latest < before)
             return false;
         personal.permanetBonus[stat] = latest;
         return true;
@@ -270,7 +293,7 @@ internal static class PersonalPickupSync
         }
     }
 
-    internal static bool MergePersonalPickupSources(NativeSnapshot personal, NativeSnapshot session)
+    internal static bool MergePersonalPickupSources(NativeSnapshot personal, NativeSnapshot session, bool inspectLiveRoom)
     {
         if (session == null)
             return false;
@@ -282,7 +305,9 @@ internal static class PersonalPickupSync
 
         string room = Core.LevelManager?.currentLevel?.LevelName;
         string currentRoom = room?.ToLowerInvariant();
-        if (currentRoom != null && VisitedPickupSources.TryGetValue(currentRoom, out var currentSources))
+        // The outgoing native snapshot already contains the room. Scan live objects
+        // only on disconnect, when the player may still be in the pickup room.
+        if (inspectLiveRoom && currentRoom != null && VisitedPickupSources.TryGetValue(currentRoom, out var currentSources))
         {
             foreach (var pickup in Resources.FindObjectsOfTypeAll<ScenePickup>())
             {

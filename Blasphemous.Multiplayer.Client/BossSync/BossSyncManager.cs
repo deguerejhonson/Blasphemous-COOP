@@ -247,12 +247,17 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 Main.Multiplayer.SteamSessionManager.IsHost || hit.AttackingEntity == null)
                 return false;
 
-            Entity attacker = hit.AttackingEntity.GetComponentInParent<Entity>();
-            attacker = (Entity)ExpositoWurmSync.DamageOwner(attacker, hit.AttackingEntity) ?? attacker;
-            attacker = (Entity)BurntFaceSync.DamageOwner(attacker, hit.AttackingEntity) ?? attacker;
-            attacker = (Entity)ThreeAnguishesSync.DamageOwner(attacker, hit.AttackingEntity) ?? attacker;
-            attacker = (Entity)TenPiedadSync.DamageOwner(attacker, hit.AttackingEntity) ?? attacker;
-            return IsCurrentBoss(BossChoreographySync.DamageOwner(attacker, hit.AttackingEntity));
+            return IsCurrentBoss(ResolveAttackOwner(hit.AttackingEntity));
+        }
+
+        internal static Entity ResolveAttackOwner(GameObject source)
+        {
+            Entity attacker = source != null ? source.GetComponentInParent<Entity>() : null;
+            attacker = (Entity)ExpositoWurmSync.DamageOwner(attacker, source) ?? attacker;
+            attacker = (Entity)BurntFaceSync.DamageOwner(attacker, source) ?? attacker;
+            attacker = (Entity)ThreeAnguishesSync.DamageOwner(attacker, source) ?? attacker;
+            attacker = (Entity)TenPiedadSync.DamageOwner(attacker, source) ?? attacker;
+            return BossChoreographySync.DamageOwner(attacker, source);
         }
 
         public bool IsCurrentBoss(Entity entity)
@@ -1865,7 +1870,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                 rate = 0f;
             Main.Multiplayer.NetworkManager.SendBossState(
                 scene, bossId, boss.transform.position, boss.transform.rotation,
-                visual, state.fullPathHash, state.normalizedTime, boss.CurrentLife, targetName, rate);
+                visual, state.fullPathHash, state.normalizedTime, EnemyScaling.Capture(boss), targetName, rate);
         }
 
         private static void SendPartState(string scene, string bossId, BossChoreographySync.BossPart part)
@@ -2014,7 +2019,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                         state.AnimationHash, state.AnimationTime))
                 {
                     if (state.Life > 0f && !boss.Dead)
-                        boss.CurrentLife = state.Life;
+                        EnemyScaling.SetLife(boss, state.Life);
                     continue;
                 }
 
@@ -2077,7 +2082,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
                         boss.SpriteRenderer.enabled = (state.Visual & 4) != 0;
                 }
                 if (state.Life > 0f && !boss.Dead)
-                    boss.CurrentLife = state.Life;
+                    EnemyScaling.SetLife(boss, state.Life);
 
                 Animator animator = boss.Animator;
                 if (!nativeJump && animator != null && state.AnimationHash != 0)

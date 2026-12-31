@@ -36,9 +36,9 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync
                 ProgressType.Collectible or
                 ProgressType.QuestItem => false, // Inventory and pickups stay personal in co-op.
 
-                ProgressType.PlayerStat => false,
-
-                ProgressType.SwordSkill => config.syncSettings.swordSkills && !steamSession,
+                // Keep the old wire IDs reserved. A peer cannot buy skills or raise the sword for us.
+                ProgressType.PlayerStat or
+                ProgressType.SwordSkill => false,
 
                 ProgressType.MapCell => config.syncSettings.mapCells,
 

@@ -520,6 +520,8 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
         {
             var effect = __result as GameObject ?? (__result as Component)?.gameObject;
             var prefab = __0 as GameObject ?? (__0 as Component)?.gameObject;
+            if (!ReferenceEquals(prefab, null) && ReferenceEquals(prefab, EnemyExecutionSync.SpawningPrefab))
+                return;
             if (InNativeSkill)
                 Observe(effect, prefab);
             else if (_creatingPool == 0)

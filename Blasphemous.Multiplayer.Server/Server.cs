@@ -1825,6 +1825,14 @@ public partial class Server
             return;
         }
 
+        if (fields[0] == "execute")
+        {
+            if (room.Executor != playerIp && !player.isWatchingOtherRoom &&
+                fields.Length == 3 && fields[1].Length > 0 && fields[2] == "0")
+                SendEnemyRoomMessage(room.Executor, player.name, player.sceneName, version, payload);
+            return;
+        }
+
         if ((fields[0] == "hit" || fields[0] == "trap-use") && room.Executor != playerIp)
         {
             if (fields[0] == "trap-use" &&

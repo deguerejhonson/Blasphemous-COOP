@@ -30,7 +30,7 @@ namespace Blasphemous.Multiplayer.Client
         public class SyncSettings
         {
             public bool inventoryItems;
-            public bool swordSkills;
+            public bool swordSkills; // Legacy config key. Skill purchases are always personal.
             public bool worldState; // Split into further sections maybe
             public bool mapCells;
 
@@ -39,7 +39,7 @@ namespace Blasphemous.Multiplayer.Client
             {
                 // Co-op players keep their own pickups and inventory by default.
                 inventoryItems = false;
-                swordSkills = true;
+                swordSkills = false;
                 worldState = true;
                 mapCells = true;
             }

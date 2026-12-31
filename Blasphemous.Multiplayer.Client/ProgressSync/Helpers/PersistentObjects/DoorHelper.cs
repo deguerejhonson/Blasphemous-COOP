@@ -1,8 +1,6 @@
 ﻿using Blasphemous.ModdingAPI;
-using Framework.Managers;
 using HarmonyLib;
 using Tools.Level.Interactables;
-using UnityEngine;
 
 namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers.PersistentObjects
 {
@@ -13,9 +11,8 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers.PersistentObjects
 
         public static void Postfix(Door __instance, bool ___passingThrougDoor, bool __runOriginal)
         {
-            if (!__runOriginal) return;
-            if (___passingThrougDoor)
-                WorldMovementSync.OnElevatorDoorEntered(__instance);
+            if (!__runOriginal || !___passingThrougDoor) return;
+            WorldMovementSync.OnElevatorDoorEntered(__instance);
             if (Main.Multiplayer.ProgressManager.CurrentlyUpdatingProgress) return;
 
             string persistentId = __instance.GetPersistenID();
@@ -33,24 +30,6 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers.PersistentObjects
 
             ___objectUsed = true;
             __instance.Closed = false; // Play anim ?
-            return false;
-        }
-    }
-
-    [HarmonyPatch(typeof(Door), "SetCurrentPersistentState")]
-    class DoorLoad_Patch
-    {
-        public static bool Prefix(PersistentManager.PersistentData data, Door __instance, Animator ___interactableAnimator, ref bool ___objectUsed)
-        {
-            if (data != null)
-            {
-                // This method is being called normally - only execute if object hasn't been interacted with
-                return !Main.Multiplayer.ProgressManager.IsObjectInteracted(__instance.GetPersistenID());
-            }
-
-            ___objectUsed = true;
-            __instance.Closed = false;
-            ___interactableAnimator.SetTrigger("INSTA_OPEN");
             return false;
         }
     }

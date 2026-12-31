@@ -1,5 +1,4 @@
 using Blasphemous.ModdingAPI;
-using Framework.Managers;
 using HarmonyLib;
 using Tools.Level.Actionables;
 
@@ -8,9 +7,13 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers.PersistentObjects
     [HarmonyPatch(typeof(ActionableLadder), "Use")]
     class LadderUse_Patch
     {
-        public static void Postfix(ActionableLadder __instance)
+        private static bool Prefix(ActionableLadder __instance) =>
+            !WorldShortcutSync.SkipRepeatedOpen(__instance);
+
+        public static void Postfix(ActionableLadder __instance, bool __runOriginal)
         {
-            if (Main.Multiplayer.ProgressManager.CurrentlyUpdatingProgress) return;
+            if (!__runOriginal || !__instance.IsOpenOrActivated() ||
+                Main.Multiplayer.ProgressManager.CurrentlyUpdatingProgress) return;
 
             string persistentId = __instance.GetPersistenID();
             ModLog.Info("Ladder activated: " + persistentId);
@@ -24,23 +27,6 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers.PersistentObjects
         public static bool Prefix(string dataPath, ActionableLadder __instance, ref bool ___open)
         {
             if (dataPath != "use") return true;
-
-            if (!___open)
-                __instance.Use();
-            return false;
-        }
-    }
-
-    [HarmonyPatch(typeof(ActionableLadder), "SetCurrentPersistentState")]
-    class LadderLoad_Patch
-    {
-        public static bool Prefix(PersistentManager.PersistentData data, ActionableLadder __instance, ref bool ___open)
-        {
-            if (data != null)
-            {
-                // This method is being called normally - only execute if object hasn't been interacted with
-                return !Main.Multiplayer.ProgressManager.IsObjectInteracted(__instance.GetPersistenID());
-            }
 
             if (!___open)
                 __instance.Use();

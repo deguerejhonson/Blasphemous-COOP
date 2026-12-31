@@ -1,9 +1,6 @@
 using Blasphemous.ModdingAPI;
-using Blasphemous.Multiplayer.Client.Players;
-using Framework.Managers;
 using HarmonyLib;
 using Tools.Level.Actionables;
-using UnityEngine;
 
 namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers.PersistentObjects
 {
@@ -22,36 +19,12 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers.PersistentObjects
     [HarmonyPatch(typeof(TriggerReceiver), "GetCurrentPersistentState")]
     class TriggerReceiverReceive_Patch
     {
-        public static bool Prefix(string dataPath, TriggerReceiver __instance, ref bool ___alreadyUsed, string ___OnActivationSound)
+        public static bool Prefix(string dataPath, TriggerReceiver __instance, bool ___alreadyUsed)
         {
             if (dataPath != "use") return true;
-
+            // The native callback also dispatches its linked devices and switches.
             if (!___alreadyUsed)
-                InteractableSoundSync.Play(___OnActivationSound, __instance.transform.position, false);
-            ___alreadyUsed = true;
-            __instance.animator.SetTrigger("ACTIVATE");
-            Collider2D collider = __instance.GetComponent<Collider2D>();
-            if (collider != null)
-                collider.enabled = false;
-            return false;
-        }
-    }
-    [HarmonyPatch(typeof(TriggerReceiver), "SetCurrentPersistentState")]
-    class TriggerReceiverLoad_Patch
-    {
-        public static bool Prefix(PersistentManager.PersistentData data, TriggerReceiver __instance, ref bool ___alreadyUsed)
-        {
-            if (data != null)
-            {
-                // This method is being called normally - only execute if object hasn't been interacted with
-                return !Main.Multiplayer.ProgressManager.IsObjectInteracted(__instance.GetPersistenID());
-            }
-
-            ___alreadyUsed = true;
-            __instance.animator.Play("USED");
-            Collider2D collider = __instance.GetComponent<Collider2D>();
-            if (collider != null)
-                collider.enabled = false;
+                __instance.Use();
             return false;
         }
     }

@@ -76,6 +76,7 @@ internal static class GuestWorldBaseline
     private static HashSet<int> _sessionBreakables;
     private static bool _captureOnly, _writingPersonal, _skipOutgoingRoom, _returnLoading, _sessionInstalled;
     private static bool _loadingSelectedSlot, _checkingPersonalCompletion;
+    private static bool _personalWritePending, _personalProgressChanged;
 
     internal static bool Ready => _personalNative != null;
     internal static bool HasPendingWorld => _pendingNative != null;
@@ -326,7 +327,6 @@ internal static class GuestWorldBaseline
             inventory.ownQuestItems = new List<string>(PersonalPickupSync.PrepareGuestInventory(personal, _pendingNative,
                 _pending.QuestItems, inventory.ownQuestItems ?? new List<string>()));
             _pendingNative.commonElements[inventory.UniqId] = inventory;
-            PersonalPickupSync.PrepareGuestUpgrades(personal, _pendingNative);
 
             CurrentSnapshot(Core.Persistence) = _pendingNative;
             Main.Multiplayer.ProgressManager.LoadInteractedObjects(new List<string>(_pending.InteractedObjects));
@@ -334,6 +334,12 @@ internal static class GuestWorldBaseline
             ApplyBrokenObjects(_pending.BrokenObjects);
             PersonalCherubSync.PrepareGuestSet(_pendingNative, _personalSlot, _pending.HostSlot);
             ApplyCommon(_pendingNative);
+            // The full-load path refills life/flasks and clears fervour. Attach personal
+            // data afterwards so the first normal room load restores the exact values.
+            PersonalPickupSync.PrepareGuestUpgrades(personal, _pendingNative);
+#if COOP_DEBUG_TOOLS
+            Helpers.SwordSkillDiagnostics.LogSteamArrival("before");
+#endif
             PersonalCherubSync.ApplyGuestFlags();
             ApplyMaps(_pending.Maps, personalMarks);
             if (Core.GuiltManager?.GetDropsCount() > 0)
@@ -362,6 +368,73 @@ internal static class GuestWorldBaseline
     internal static List<string> PersonalInteractedForSave() => _personalInteracted == null
         ? null : new List<string>(_personalInteracted);
 
+    // At the native write boundary SaveSnapShot has already collected the outgoing
+    // room and managers. Disconnects between saves still need the live inventory.
+    private static void MergePersonalProgress(NativeSnapshot session, bool fromSnapshot)
+    {
+        InventoryData inventory;
+        if (fromSnapshot)
+        {
+            if (session == null || Core.InventoryManager == null ||
+                !session.commonElements.TryGetValue(Core.InventoryManager.GetPersistenID(), out var data) ||
+                data is not InventoryData captured)
+                return;
+            inventory = captured;
+        }
+        else
+            inventory = ReadInventory();
+
+        if (inventory == null)
+            return;
+
+        var personal = _personalNative;
+        _personalWritePending |= MergePersonalInventory(personal, inventory);
+        _personalWritePending |= PersonalPickupSync.MergePersonalUpgrades(personal, inventory, fromSnapshot ? session : null);
+        _personalWritePending |= PersonalPickupSync.MergePersonalPickupSources(personal, session, inspectLiveRoom: !fromSnapshot);
+        _personalWritePending |= CaptureEarnedAchievements(personal, fromSnapshot ? session : null);
+        _personalWritePending |= CapturePersonalSwordSkills(personal);
+        _personalProgressChanged |= _personalWritePending;
+    }
+
+    // Only the serializer sees the personal snapshot. Never load it into the
+    // running guest session or capture the host's respawn point into this slot.
+    private static bool FlushPersonalProgress(string reason)
+    {
+        if (!_personalWritePending)
+            return true;
+        var persistence = Core.Persistence;
+        if (!Ready || persistence == null || _personalSlot < 0 ||
+            _personalSlot != PersistentManager.GetAutomaticSlot() || _writingPersonal)
+            return false;
+
+        var previous = CurrentSnapshot(persistence);
+        try
+        {
+            _writingPersonal = true;
+            CurrentSnapshot(persistence) = _personalNative;
+            if (WriteSlot.Invoke(persistence, new object[] { _personalSlot }) is not true)
+            {
+                ModLog.Warn($"[CoopSave] Personal write declined slot={_personalSlot} reason={reason}");
+                return false;
+            }
+            _personalWritePending = false;
+#if COOP_DEBUG_TOOLS
+            ModLog.Info($"[CoopSave] Personal write accepted slot={_personalSlot} reason={reason} room={Core.LevelManager?.currentLevel?.LevelName}");
+#endif
+            return true;
+        }
+        catch (Exception exception)
+        {
+            ModLog.Error($"[CoopSave] Personal write failed slot={_personalSlot} reason={reason}: {exception.GetBaseException().Message}");
+            return false;
+        }
+        finally
+        {
+            CurrentSnapshot(persistence) = previous;
+            _writingPersonal = false;
+        }
+    }
+
     internal static void RestorePersonal(bool reloadRoom = false)
     {
         ClearPending();
@@ -370,6 +443,10 @@ internal static class GuestWorldBaseline
         if (personal == null)
             return;
 
+        bool stableRoom = !_skipOutgoingRoom && !IsLoadingRoom(Core.Persistence) &&
+            !IsLoadingSlot(Core.Persistence) && !IsSavingSlot(Core.Persistence) && Core.Logic?.Penitent != null &&
+            Main.Multiplayer.SpectatorCameraManager?.IsViewingOtherRoom != true &&
+            Main.Multiplayer.SpectatorCameraManager?.IsChangingView != true;
         _skipOutgoingRoom = true;
         var session = CurrentSnapshot(Core.Persistence);
         CurrentSnapshot(Core.Persistence) = personal;
@@ -377,54 +454,47 @@ internal static class GuestWorldBaseline
         ApplyBrokenObjects(_personalBreakables);
         try
         {
-            bool personalChanged = false;
             try
             {
-                if (_sessionInstalled)
+                // A replacement Penitent can have default stats during a level load.
+                // The outgoing native save already captured the last complete room.
+                if (_sessionInstalled && stableRoom)
+                    MergePersonalProgress(session, fromSnapshot: false);
+                else if (_sessionInstalled && Core.InventoryManager != null)
                 {
-                    var sessionInventory = ReadInventory();
-                    personalChanged = MergePersonalInventory(personal, sessionInventory) |
-                        PersonalPickupSync.MergePersonalUpgrades(personal, sessionInventory) |
-                        PersonalPickupSync.MergePersonalPickupSources(personal, session) |
-                        CaptureEarnedAchievements(personal) |
-                        CapturePersonalSwordSkills(personal);
+                    // Spectator travel can skip the outgoing save. Recover additions
+                    // only, without replacing upgrades with an incomplete body's data.
+                    _personalWritePending |= MergePersonalInventory(personal, ReadInventory());
+                    _personalProgressChanged |= _personalWritePending;
                 }
             }
             finally
             {
                 try
                 {
-                    ApplyCommon(personal);
+                    if (Core.Logic?.Penitent != null)
+                        ApplyCommon(personal);
                 }
                 finally
                 {
                     PersonalCherubSync.RestorePersonalFlags(_personalCherubFlags);
                 }
             }
-            if (personalChanged && _personalSlot == PersistentManager.GetAutomaticSlot())
+            if (_personalProgressChanged && stableRoom && _personalSlot == PersistentManager.GetAutomaticSlot() &&
+                Core.AchievementsManager != null)
             {
-                if (Core.Logic?.Penitent != null && Core.AchievementsManager != null)
-                {
-                    _checkingPersonalCompletion = true;
-                    try
-                    {
-                        Core.AchievementsManager.CheckProgressToAC46();
-                    }
-                    finally
-                    {
-                        _checkingPersonalCompletion = false;
-                    }
-                }
-
-                _writingPersonal = true;
+                // Completion can only be evaluated after restoring the personal world.
+                var completion = PersonalAchievements(personal)?.achievements?.FirstOrDefault(item => item.Id == "AC46");
+                var before = completion?.Progress;
+                _checkingPersonalCompletion = true;
                 try
                 {
-                    if (WriteSlot.Invoke(Core.Persistence, new object[] { _personalSlot }) is not true)
-                        ModLog.Warn("[CoopSave] The personal slot did not accept the recovered progress");
+                    Core.AchievementsManager.CheckProgressToAC46();
+                    _personalWritePending |= completion?.Progress != before;
                 }
                 finally
                 {
-                    _writingPersonal = false;
+                    _checkingPersonalCompletion = false;
                 }
             }
         }
@@ -434,6 +504,9 @@ internal static class GuestWorldBaseline
         }
         finally
         {
+            // Retry any failed checkpoint even if a manager failed during restoration.
+            FlushPersonalProgress("disconnect");
+            _personalWritePending = _personalProgressChanged = false;
             _personalNative = null;
             _sessionInstalled = false;
             _personalCherubFlags = null;
@@ -459,10 +532,10 @@ internal static class GuestWorldBaseline
         personal.commonElements.TryGetValue(Core.AchievementsManager.GetPersistenID(), out var state)
             ? state as AchievementsManager.AchievementPersistenceData : null;
 
-    private static bool CaptureEarnedAchievements(NativeSnapshot personal)
+    private static bool CaptureEarnedAchievements(NativeSnapshot personal, NativeSnapshot captured)
     {
-        var current = Core.AchievementsManager?.GetCurrentPersistentState(string.Empty, true)
-            as AchievementsManager.AchievementPersistenceData;
+        var current = captured != null ? PersonalAchievements(captured) :
+            Core.AchievementsManager?.GetCurrentPersistentState(string.Empty, true) as AchievementsManager.AchievementPersistenceData;
         var saved = PersonalAchievements(personal)?.achievements;
         if (current?.achievements == null || saved == null)
             return false;
@@ -681,13 +754,37 @@ internal static class GuestWorldBaseline
 
     [HarmonyPrefix]
     [HarmonyPatch(typeof(PersistentManager), "SaveGame_Internal")]
-    private static bool ProtectPersonalSlot(ref bool __result)
+    private static bool ProtectPersonalSlot(PersistentManager __instance, int __0, ref bool __result)
     {
+        // The only allowed nested write is the original slot with its own data.
+        if (_writingPersonal)
+            return Ready && __0 == _personalSlot && ReferenceEquals(CurrentSnapshot(__instance), _personalNative);
+
         var spectator = Main.Multiplayer?.SpectatorCameraManager;
-        if (_writingPersonal || (!_captureOnly && !Ready && !_skipOutgoingRoom &&
-            spectator?.IsViewingOtherRoom != true && spectator?.IsChangingView != true))
-            return true;
         __result = true;
+        if (_captureOnly || _skipOutgoingRoom || spectator?.IsViewingOtherRoom == true ||
+            spectator?.IsChangingView == true)
+            return false;
+        if (!Ready)
+            return true;
+
+        // During OnBeforeLevelLoad, InsideChangeLevel may already be true.
+        // Use the persistence manager's narrower save/load guards instead.
+        if (!_sessionInstalled || __0 != _personalSlot || __0 != PersistentManager.GetAutomaticSlot() ||
+            !IsSavingSlot(__instance) || IsLoadingSlot(__instance) || IsLoadingRoom(__instance) ||
+            Main.Multiplayer.NetworkManager.IsArriving || ReferenceEquals(CurrentSnapshot(__instance), _personalNative))
+            return false;
+        try
+        {
+            MergePersonalProgress(CurrentSnapshot(__instance), fromSnapshot: true);
+            __result = FlushPersonalProgress("native");
+        }
+        catch (Exception exception)
+        {
+            __result = false;
+            ModLog.Error($"[CoopSave] Could not collect guest progress: {exception}");
+        }
+        // Never let the original outer call serialize the borrowed world.
         return false;
     }
 
@@ -695,6 +792,10 @@ internal static class GuestWorldBaseline
     [HarmonyPatch(typeof(PersistentManager), "OnLevelLoaded")]
     private static void AllowRoomCapture(Framework.FrameworkCore.Level __1)
     {
+#if COOP_DEBUG_TOOLS
+        if (Ready && _skipOutgoingRoom && __1?.LevelName != "MainMenu")
+            Helpers.SwordSkillDiagnostics.LogSteamArrival("after");
+#endif
         if (Ready || _loadingSelectedSlot || __1?.LevelName == _returnRoom || __1?.LevelName == "MainMenu")
         {
             _skipOutgoingRoom = false;

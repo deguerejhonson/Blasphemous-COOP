@@ -4,6 +4,7 @@ using Blasphemous.Multiplayer.Common.Enums;
 using Framework.FrameworkCore;
 using Framework.Managers;
 using System.Collections.Generic;
+using Tools.Level.Actionables;
 using UnityEngine;
 
 namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers
@@ -22,22 +23,29 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers
             if (PersistentStates.isIndividualPickup(objectScene, objectSceneIdx))
                 return;
 
-            Main.Multiplayer.ProgressManager.AddInteractedObject(progress.Id);
-            if (!progress.IsSnapshot && progress.Value == PersistentObjects.WorldLeverSync.LinkedProgress)
-                return;
             string objectPersistentId = PersistentStates.getObjectPersistentId(objectScene, objectSceneIdx);
-
-            if (Core.LevelManager?.currentLevel?.LevelName != objectScene || objectPersistentId == null)
+            if (string.IsNullOrEmpty(objectPersistentId))
                 return;
+
+            Main.Multiplayer.ProgressManager.AddInteractedObject(progress.Id);
+            if (Core.LevelManager?.currentLevel?.LevelName != objectScene)
+                return;
+            bool linked = !progress.IsSnapshot && progress.Value == PersistentObjects.WorldLeverSync.LinkedProgress;
 
             // Player just received a pers. object in the same scene - find it and set value immediately
             foreach (PersistentObject persistentObject in Object.FindObjectsOfType<PersistentObject>())
             {
                 try
                 {
-                    if (persistentObject.GetPersistenID() == objectPersistentId)
+                    if (PersistentObjects.WorldShortcutSync.MatchesRoom(persistentObject, objectScene) &&
+                        persistentObject.GetPersistenID() == objectPersistentId)
                     {
-                        if (progress.IsSnapshot)
+                        // The parent might have arrived during loading or be inactive. Gates
+                        // and ladders can safely converge on open. Never restart a platform.
+                        if (linked && persistentObject is not (Gate or ActionableLadder))
+                            return;
+                        if (progress.IsSnapshot || (Core.LevelManager.InsideChangeLevel &&
+                            PersistentObjects.WorldShortcutSync.IsMapped(persistentObject)))
                             ProgressManager.RestorePersistentObject(persistentObject);
                         else
                             persistentObject.GetCurrentPersistentState("use", false);

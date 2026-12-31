@@ -4,6 +4,7 @@ using Blasphemous.ModdingAPI;
 using Framework.Managers;
 using HarmonyLib;
 using HutongGames.PlayMaker;
+using HutongGames.PlayMaker.Actions;
 using Tools.Level.Actionables;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -14,6 +15,7 @@ internal static class RoomPassageSync
 {
     internal const string BellCarrierFlag = "D03Z01S02_BELLCARRIER";
     internal const string BellCarrierEffect = "coop/bell-carrier-wall";
+    private const string SewerElevatorFlag = "D01Z05S02_ELEVATORPATHOPENED";
     private const string BellRoom = "D03Z01S02";
     private const string BellWallId = "090251bb-ddf1-4c4e-a02a-8908b90335df";
 
@@ -36,6 +38,22 @@ internal static class RoomPassageSync
 
     private static readonly Passage[] Passages =
     {
+        // These FSMs normally read their flag once on level entry. A teammate
+        // can open the other side after that check. Select only the final state.
+        new("D17Z01S05", "D17Z01S04_SHORTCUT", "GateShortcutControl", "GateShortcut", "Open Gate"),
+        new("D01Z02S06", "D01Z02S07_TELEPORT_ALBERO", "GateControl", "GateControl", "Open gate"),
+        new("D01Z02S02", "D01Z02S02_SECRETWALL", "WallControl", "GateControl", "Open gate"),
+        new("D01Z02S04", "D01Z02S02_SECRETWALL", "WallControl", "GateControl", "Open gate"),
+        new("D01Z04S09", "D01Z05S12_SHORTCUTGATESEWERS", "GateControl", "SewerGateControl", "Switch gates"),
+        new("D01Z05S02", SewerElevatorFlag, "ElevatorPathOpened", "Checks if elevator path has been opened", "Open path to elevator"),
+        new("D02Z03S02", "D02Z03S02_ARCHDEACONROOM", "GateControl", "Gate Control", "Open ladder"),
+        new("D02Z03S11", "D02Z03S02_ARCHDEACONROOM", "ACT_Lever_Golden", "Lever logic", "Change layer in GEO_BLOCKLADDER"),
+        new("D04Z02S04", "D04Z02S06_LADDERUNFOLDED", "GateControl", "Ladder Control", "Open ladder"),
+        new("D04Z02S06", "D06Z01S23_LADDERUNFOLDED", "GateControl", "Ladder Control", "Open ladder"),
+        new("D05Z02S06", "D05Z02S06_GATESTATE", "GateControl", "Gate Control", "Open gate"),
+        new("D20Z01S04", "D01Z05S24_SHORTCUTGATESEWERS", "GateControl", "SewerGateControl", "Switch gates"),
+        new("D20Z01S06", "D20Z01S06_ECHOESGATE", "GateControl", "SewerGateControl", "Switch gates"),
+        new("D20Z01S07", "D20Z01S06_ECHOESGATE", "GateControl", "SewerGateControl", "Switch gates"),
         new("D17Z01S04", "D17Z01S04_WALLDESTROYED", "HiddenWall", "Wall visibility", "Hide Wall forever"),
         new("D09Z01S08", "D09Z01S08_WALLDESTROYED", "WallPathState", "WallPathState", "Open gate and activate grab"),
         new("D20Z01S11", "D20Z01S11_PERPETVAWALL", "WallControl", "GateControl", "Open gate"),
@@ -81,7 +99,8 @@ internal static class RoomPassageSync
             {
                 if (!HiddenAreaUsed(area))
                     area.PreviouslyUsed();
-                Record(BellCarrierFlag, room);
+                if (HiddenAreaUsed(area))
+                    Record(BellCarrierFlag, room);
             }
         }
 
@@ -90,14 +109,116 @@ internal static class RoomPassageSync
             if (room != passage.Room || Applied.Contains(passage.Flag) || !Core.Events.GetFlag(passage.Flag))
                 continue;
             var machine = FindMachine(room, passage.Object, passage.Machine);
-            if (machine == null || machine.Fsm.GetState(passage.OpenState) == null)
+            var openState = machine?.Fsm.GetState(passage.OpenState);
+            if (openState == null)
                 continue;
             if (room == "D08Z01S02" && machine.Fsm.ActiveStateName == "Wait for animation end")
                 continue;
             if (machine.Fsm.ActiveStateName != passage.OpenState)
                 machine.Fsm.SetState(passage.OpenState);
+            if (passage.Flag == SewerElevatorFlag)
+            {
+                if (!ApplySewerElevatorPassage(machine))
+                    continue;
+            }
+            else if (!ApplyPhysicalActions(machine, openState))
+                continue;
             Record(passage.Flag, room);
         }
+    }
+
+    // Read targets and values from the native final state. Only enforce physical
+    // actions, without replaying animation, flag, audio or interaction actions.
+    private static bool ApplyPhysicalActions(PlayMakerFSM machine, FsmState state)
+    {
+        foreach (var action in state.Actions)
+        {
+            if (!action.Enabled)
+                continue;
+
+            switch (action)
+            {
+                case ActivateGameObject activate:
+                {
+                    var target = PhysicalTarget(machine, activate.gameObject);
+                    if (target == null)
+                        return false;
+                    if (activate.recursive.Value)
+                    {
+                        if (Array.Exists(target.GetComponentsInChildren<Transform>(true),
+                            node => node.gameObject.activeSelf != activate.activate.Value))
+                            activate.SetActiveRecursively(target, activate.activate.Value);
+                    }
+                    else if (target.activeSelf != activate.activate.Value)
+                        target.SetActive(activate.activate.Value);
+                    break;
+                }
+                case SetLayer layer:
+                {
+                    var target = PhysicalTarget(machine, layer.gameObject);
+                    if (target == null)
+                        return false;
+                    if (target.layer != layer.layer)
+                        target.layer = layer.layer;
+                    break;
+                }
+                case SetPosition position:
+                {
+                    var target = PhysicalTarget(machine, position.gameObject);
+                    if (target == null)
+                        return false;
+                    bool world = position.space == Space.World;
+                    var current = world ? target.transform.position : target.transform.localPosition;
+                    var destination = position.vector.IsNone ? current : position.vector.Value;
+                    if (!position.x.IsNone) destination.x = position.x.Value;
+                    if (!position.y.IsNone) destination.y = position.y.Value;
+                    if (!position.z.IsNone) destination.z = position.z.Value;
+                    if (current != destination)
+                    {
+                        if (world)
+                            target.transform.position = destination;
+                        else
+                            target.transform.localPosition = destination;
+                    }
+                    break;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static GameObject PhysicalTarget(PlayMakerFSM machine, FsmOwnerDefault reference)
+    {
+        var target = machine.Fsm.GetOwnerDefaultTarget(reference);
+        return target != null && target.scene == machine.gameObject.scene ? target : null;
+    }
+
+    // This FSM switches two groups of scene objects on level entry. When the
+    // flag arrives later, verify both groups instead of trusting the state name.
+    private static bool ApplySewerElevatorPassage(PlayMakerFSM machine)
+    {
+        GameObject openElements = null;
+        GameObject closedElements = null;
+        foreach (var root in machine.gameObject.scene.GetRootGameObjects())
+        {
+            foreach (var node in root.GetComponentsInChildren<Transform>(true))
+            {
+                if (node.name == "UnveiledElevatorPathElements")
+                    openElements = node.gameObject;
+                else if (node.name == "HiddenElevatorPathElements")
+                    closedElements = node.gameObject;
+            }
+            if (openElements != null && closedElements != null)
+                break;
+        }
+
+        if (openElements == null || closedElements == null)
+            return false;
+        if (closedElements.activeSelf)
+            closedElements.SetActive(false);
+        if (!openElements.activeSelf)
+            openElements.SetActive(true);
+        return openElements.activeInHierarchy && !closedElements.activeInHierarchy;
     }
 
     internal static void ReceiveBellCarrierBreak(string playerName)

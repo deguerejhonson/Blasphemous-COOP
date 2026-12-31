@@ -308,7 +308,7 @@ internal static class PontiffSync
 
         sword.transform.SetPositionAndRotation(state.Position, state.Rotation);
         if (!sword.Dead && state.Life > 0f)
-            sword.CurrentLife = state.Life;
+            EnemyScaling.SetLife(sword, state.Life);
         var renderer = SwordSprite(sword);
         if (renderer != null && (state.Visual & 8) != 0)
         {

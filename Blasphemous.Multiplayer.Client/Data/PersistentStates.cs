@@ -165,7 +165,7 @@ namespace Blasphemous.Multiplayer.Client.Data
                 new PersistenceState("bb43b53c-3ee7-464e-9130-2cc318debec4", "D01Z05S02", 5),
                 new PersistenceState("57b57842-5b31-4d8f-99f3-b8ace711aa70", "D01Z05S08", 5),
                 new PersistenceState("682b61ba-cd0b-4752-a45f-273a89a63701", "D01Z05S25", 5),
-                new PersistenceState("b9f2e4b8-ac30-429c-8d14-82b67659ec8a", "D01S05S23", 5),
+                new PersistenceState("b9f2e4b8-ac30-429c-8d14-82b67659ec8a", "D01Z05S23", 5),
                 new PersistenceState("1a0f3713-ea34-4595-b408-c2efdaae2a3a", "D01Z05S24", 5),
                 new PersistenceState("47c07521-184d-46d5-9086-7ab68a939f9f", "D01Z05S25", 7), // ST
                 new PersistenceState("16bfa182-d418-411e-a5dd-7c72e11732cf", "D01Z05S24", 7),
@@ -488,6 +488,17 @@ namespace Blasphemous.Multiplayer.Client.Data
                 new PersistenceState("ITEM-PICKUP-QI39", "D03Z03S16", 1),
                 new PersistenceState("ITEM-PICKUP-QI40", "D02Z03S21", 1),
                 new PersistenceState("ITEM-PICKUP-RE402", "D04Z02S01", 1), // Double Jump
+
+                // Append only. Per-room indices are used on the wire and in existing saves.
+                new PersistenceState("b75bc7d3-c297-4e33-ab99-f85556a66d66", "D01Z05S20", 9), // Sewers ladder
+                new PersistenceState("e199a1fd-7c6a-4a2b-a149-e2452c9689fc", "D03Z01S01", 8),
+                new PersistenceState("eddbfcd5-d416-4b61-9257-2dc57ee61a9b", "D01Z02S04", 8),
+                new PersistenceState("8285ca09-74c3-4952-bbf1-c39ec8272b13", "D05Z02S10", 8),
+                new PersistenceState("f574326f-e8f4-4e2d-ae0b-eadda77aed35", "D09Z01S02", 8),
+                new PersistenceState("4e8b6a8e-fbcb-48c8-89c2-658657c125a1", "D09Z01S09", 8),
+                new PersistenceState("eddbfcd5-d416-4b61-9257-2dc57ee61a9b", "D20Z01S13", 8),
+                new PersistenceState("2fc077cf-feab-4a37-addf-535663e74fd5", "D09Z01S02", 10), // Cell 23
+                new PersistenceState("377a19e7-1908-4a21-9911-151b696e8aec", "D09BZ01S01", 10),
             };
         }
     }

@@ -1,70 +1,68 @@
-﻿using Blasphemous.Multiplayer.Common.Enums;
-using Blasphemous.Multiplayer.Client.Notifications;
-using Framework.FrameworkCore;
+#if COOP_DEBUG_TOOLS
+using Blasphemous.ModdingAPI;
 using Framework.Managers;
+using Gameplay.UI.Others.MenuLogic;
 using HarmonyLib;
 using System.Collections.Generic;
 
-namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers
+namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers;
+
+// Observe the native menu only. SkillManager owns validation, payment and unlocks.
+[HarmonyPatch]
+internal static class SwordSkillDiagnostics
 {
-    public class SwordSkillHelper : IProgressHelper
+    private static bool Connected => Main.Multiplayer?.NetworkManager?.IsConnected == true;
+
+    // The network is still in Arriving here, so Connected would suppress both samples.
+    internal static void LogSteamArrival(string stage)
     {
-        public void ApplyProgress(ProgressUpdate progress)
-        {
-            Core.SkillManager.UnlockSkill(progress.Id, true);
-        }
-
-        public string GetProgressNotification(ProgressUpdate progress)
-        {
-            UnlockableSkill skill = Core.SkillManager.GetSkill(progress.Id);
-            return skill != null ? $"{NotificationText.English("sklnot")} {NotificationText.EnglishCaption(skill)}" : null;
-        }
-
-        public void SendAllProgress()
-        {
-            Core.SkillManager.GetCurrentPersistentState("intro", false);
-        }
+        var manager = Core.SkillManager;
+        if (manager == null || Core.Logic?.Penitent?.Stats == null)
+            return;
+        ModLog.Info($"[CoopSkills] steamArrival={stage} room={Core.LevelManager?.currentLevel?.LevelName} " +
+            $"level={manager.GetCurrentMeaCulpa()} tears={manager.GetPurgePoints()} locked={manager.GetLockedSkillsNumber()}");
     }
 
-    [HarmonyPatch(typeof(SkillManager), "UnlockSkill")]
-    class SkilManager_Patch
+    [HarmonyPostfix]
+    [HarmonyPatch(typeof(NewInventoryWidget), nameof(NewInventoryWidget.ShowSkills))]
+    private static void OnOpen(NewInventoryWidget __instance, bool __0)
     {
-        public static bool Prefix(string skill, bool ignoreChecks, Dictionary<string, UnlockableSkill> ___allSkills)
-        {
-            if (Main.Multiplayer.ProgressManager.CurrentlyUpdatingProgress)
-            {
-                // Just received this skill from another player, skip checks & cost
-                ___allSkills[skill].unlocked = true;
-                return false;
-            }
+        if (!__0 || !Connected)
+            return;
 
-            if (!Main.Multiplayer.RandomizerMode || ignoreChecks)
-            {
-                // Actually obtaining item, send to other players
-                ProgressUpdate progress = new ProgressUpdate(skill, ProgressType.SwordSkill, 0);
-                Main.Multiplayer.NetworkManager.SendProgress(progress);
-            }
-            return true;
-        }
+        ModLog.Info($"[CoopSkills] room={Core.LevelManager?.currentLevel?.LevelName} " +
+            $"menu={__instance.currentlyActive} level={Core.SkillManager.GetCurrentMeaCulpa()} " +
+            $"tears={Core.SkillManager.GetPurgePoints()} locked={Core.SkillManager.GetLockedSkillsNumber()}");
     }
 
-    [HarmonyPatch(typeof(SkillManager), "GetCurrentPersistentState")]
-    class SkillManagerIntro_Patch
+    [HarmonyPostfix]
+    [HarmonyPatch(typeof(NewInventory_LayoutSkill), nameof(NewInventory_LayoutSkill.SelectSkill))]
+    private static void OnSelection(int __0, bool ___inEditMode, List<NewInventory_Skill> ___cachedSkills)
     {
-        public static bool Prefix(string dataPath, Dictionary<string, UnlockableSkill> ___allSkills)
-        {
-            // Calling this with 'intro' means it should send all unlocked skills
-            if (dataPath != "intro") return true;
+        if (!Connected || ___cachedSkills == null || __0 < 0 || __0 >= ___cachedSkills.Count)
+            return;
 
-            foreach (string key in ___allSkills.Keys)
-            {
-                if (___allSkills[key].unlocked)
-                {
-                    ProgressUpdate progress = new ProgressUpdate(key, ProgressType.SwordSkill, 0);
-                    Main.Multiplayer.NetworkManager.SendProgress(progress);
-                }
-            }
-            return false;
-        }
+        var slot = ___cachedSkills[__0];
+        if (slot == null)
+            return;
+        string id = slot.GetSkillId();
+        var manager = Core.SkillManager;
+        var skill = string.IsNullOrEmpty(id) ? null : manager.GetSkill(id);
+        if (skill == null)
+            return;
+
+        ModLog.Info($"[CoopSkills] selected={id} edit={___inEditMode} unlocked={skill.unlocked} " +
+            $"level={manager.GetCurrentMeaCulpa()}/{skill.tier} parent={skill.GetParentSkill()} " +
+            $"requirements={manager.CanUnlockSkillNoCheckPoints(id)} tears={manager.GetPurgePoints()}/{skill.cost} " +
+            $"canBuy={manager.CanUnlockSkill(id)}");
+    }
+
+    [HarmonyPostfix]
+    [HarmonyPatch(typeof(SkillManager), nameof(SkillManager.UnlockSkill))]
+    private static void OnPurchase(string __0, bool __1, bool __result)
+    {
+        if (Connected && !__1)
+            ModLog.Info($"[CoopSkills] purchase={__0} success={__result} tears={Core.SkillManager.GetPurgePoints()}");
     }
 }
+#endif

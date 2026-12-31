@@ -14,6 +14,15 @@ namespace Blasphemous.Multiplayer.Client.Players
         private readonly List<PlayerStatus> connectedPlayers = new();
         public ReadOnlyCollection<PlayerStatus> AllConnectedPlayers => connectedPlayers.AsReadOnly();
 
+        internal int ConnectedTeammates(byte team)
+        {
+            int count = 0;
+            foreach (var peer in connectedPlayers)
+                if (peer.Team == team && peer.Name != Main.Multiplayer.PlayerName)
+                    count++;
+            return count;
+        }
+
         private readonly List<OtherPlayerScript> activePlayers = new();
         public ReadOnlyCollection<OtherPlayerScript> AllActivePlayers => activePlayers.AsReadOnly();
 
@@ -131,6 +140,9 @@ namespace Blasphemous.Multiplayer.Client.Players
 
         public void AddConnectedPlayer(string name)
         {
+            foreach (var peer in connectedPlayers)
+                if (peer.Name == name)
+                    return;
             connectedPlayers.Add(new PlayerStatus(name));
         }
 

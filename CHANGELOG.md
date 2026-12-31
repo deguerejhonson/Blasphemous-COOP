@@ -1,3 +1,31 @@
+# Blasphemous Co-op 2.8.68 — Patch Notes
+
+## Progression and Saves
+
+- **Guest Mea Culpa upgrades.** Joining a Steam session now restores the guest’s sword level, Tears of Atonement, and skill tree. This addresses an issue that could prevent guests from buying skills in the first room. Altar use and skill purchases are also tracked individually in direct connections.
+- **Item progress after a disconnect.** The guest’s personal pickups are saved during transitions where the game normally saves progress. If the connection drops before the next save, the mod attempts to save recent gains. This reduces the risk of losing items collected since the last Prie Dieu rest.
+
+## Controls and Movement
+
+- **Wall jump recovery.** Another player’s sword-draw animation can no longer interfere with local control locks. A recovery check also handles cases where taking a hit or being interrupted while leaving a wall leaves wall jumping unavailable.
+
+## Combat and Enemy Visibility
+
+- **Synchronized executions.** The knockdown is shared before the execution prompt appears. When a guest executes an enemy, the player running that room validates the action, applies the kill through the game’s native routine, and shares the result. This prevents the enemy from remaining alive on one PC after the execution.
+- **WheelCarrier reappearing.** In the parry tutorial room, the tutorial and regular WheelCarrier variants now share their health and defeat state at each spawn position. This addresses the case where the regular variant could appear when returning to the room after its counterpart had already been killed.
+- **Invisible enemies on room entry.** Enemies keep their initial appearance until the first visual update arrives, which now includes sprite opacity. This reduces cases where an enemy can be hit before it becomes visible.
+
+## Co-op Difficulty
+
+- **Health and damage scale with party size.** Each additional connected teammate adds **75% of base health and 15% of base damage** to regular enemies, special enemies, and bosses. Teammates count even when they are in different rooms. When someone joins or leaves, enemies keep the same percentage of health remaining.
+
+## World and Exploration
+
+- **Shared Prie Dieu rest.** Enemies and breakable objects update for players watching the room as soon as a teammate rests, including on the shrine’s first activation. The observer can see the refreshed world while the other player still has the menu open.
+- **Physical shortcuts in already loaded rooms.** Synchronization now applies the position, collision, and object activation changes that open a route in the level. The review covered 20 registered passages, including the sewer ladder exit, gates, hidden walls, and mechanisms linked across rooms. This addresses cases where guests had to leave and re-enter a room for the route to open.
+
+---
+
 # Blasphemous Co-op 2.8.52 — Public beta
 
 Explore Cvstodia with friends through Steam. Share map discoveries and story progress while keeping your own equipment and personal upgrades.

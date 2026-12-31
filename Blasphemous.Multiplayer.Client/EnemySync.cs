@@ -42,6 +42,7 @@ internal static class EnemySync
     private static readonly HashSet<string> ReceivedRewards = new();
     private static readonly HashSet<Enemy> RewardedEnemies = new();
     private static readonly HashSet<string> ConsumedInSession = new();
+    private static readonly HashSet<EnemySpawnPoint> RiposteSpawns = new();
     private static readonly List<float> PendingRewards = new();
     private static readonly List<RoomEvent> PendingRoomEvents = new();
     private static readonly Dictionary<string, RoomEvent> PendingMotions = new();
@@ -109,6 +110,10 @@ internal static class EnemySync
         internal SpriteRenderer Renderer;
         internal Sprite OriginalSprite;
         internal bool OriginalVisibility, UsesReceivedSprite;
+        internal float OriginalAlpha;
+#if COOP_DEBUG_TOOLS
+        internal bool LoggedInvisibleHit;
+#endif
         internal Vector3 OriginalSpritePosition, OriginalSpriteScale;
         internal Quaternion OriginalSpriteRotation;
         internal Transform Root;
@@ -144,6 +149,7 @@ internal static class EnemySync
         internal int StateHash, ClipKey;
         internal Vector3 SpriteOffset, SpriteScale;
         internal float SpriteAngle;
+        internal byte Alpha;
         internal bool HasSpriteTransform;
         internal long Order;
         internal string Sprite;
@@ -191,6 +197,7 @@ internal static class EnemySync
         if (clearAudio)
             EnemyLoopAudioSync.ClearRoom();
         ReleaseGuestState();
+        RiposteSpawns.Clear();
         SpecialEncounterSync.ClearRoom();
         WorldEventSync.ClearRoom();
         ClearActors();
@@ -208,6 +215,7 @@ internal static class EnemySync
     private static void ClearActors()
     {
         EnemyTargeting.Clear();
+        EnemyExecutionSync.Clear();
         Enemies.Clear();
         Keys.Clear();
         Spawners.Clear();
@@ -270,7 +278,7 @@ internal static class EnemySync
             HiddenEnemies.Clear();
             foreach (var original in GuestLife)
                 if (original.Key != null && !original.Key.Dead)
-                    original.Key.CurrentLife = original.Value;
+                    EnemyScaling.SetLife(original.Key, original.Value);
             GuestLife.Clear();
         }
         ConfirmedEnemies.Clear();
@@ -291,6 +299,13 @@ internal static class EnemySync
             ResumeRoom();
             if (!_roomReady)
                 return;
+        }
+        // The tutorial coroutine can activate a standby actor after the room snapshot.
+        foreach (var spawn in RiposteSpawns)
+        {
+            var enemy = spawn != null ? spawn.SpawnedEnemy : null;
+            if (enemy != null && enemy.gameObject.activeSelf && HiddenEnemies.Contains(enemy))
+                enemy.gameObject.SetActive(false);
         }
         SpecialEncounterSync.Update(Room);
         WorldEventSync.Update();
@@ -379,7 +394,7 @@ internal static class EnemySync
             if (enemy == null)
                 continue;
 
-            float life = enemy.Dead || HiddenEnemies.Contains(enemy) ? 0f : Mathf.Max(0f, enemy.CurrentLife);
+            float life = enemy.Dead || HiddenEnemies.Contains(enemy) ? 0f : EnemyScaling.Capture(enemy);
             RoomLife[pair.Key] = life;
             if (life <= 0f || !enemy.gameObject.activeInHierarchy)
                 continue;
@@ -401,8 +416,43 @@ internal static class EnemySync
             RegisterSpawn(spawn);
     }
 
+    // The riposte tutorial selects one of two identical prefabs at each position.
+    // EnemySpawner consumes the position for both. Never register the reserve copy.
+    private static bool IsRiposteVariant(EnemySpawnPoint spawn) =>
+        !spawn.SpawnEnabledEnemy && spawn.EnablePersistence && !spawn.SpawnOnArena &&
+        (spawn.EntityName == "Tutorial" || spawn.EntityName == "Regular") &&
+        spawn.gameObject.scene.name == "D01Z01S01_LOGIC";
+
+    internal static void ObserveRiposteSelection(Tools.PlayMaker.Action.EnableStandByEnemies action)
+    {
+        if (action.Fsm?.Name != "TutorialTrigger" || action.EnemySpawnPoint?.Values == null)
+            return;
+        foreach (var value in action.EnemySpawnPoint.Values)
+            if (value is GameObject point && point != null && point.activeInHierarchy &&
+                point.GetComponentInChildren<EnemySpawnPoint>() is EnemySpawnPoint spawn &&
+                IsRiposteVariant(spawn))
+            {
+                RiposteSpawns.Add(spawn);
+                if (IsRoomSyncActive && spawn.SpawnedEnemy == null)
+                    ReopenMissingRoomSpawn(spawn);
+                RegisterSpawn(spawn);
+            }
+    }
+
+    private static bool IsSelectedRiposteSpawn(EnemySpawnPoint spawn)
+    {
+        if (!IsRiposteVariant(spawn) || RiposteSpawns.Contains(spawn))
+            return true;
+        // A session may start after the native selection has already run.
+        if (spawn.SpawnedEnemy == null || !spawn.SpawnedEnemy.gameObject.activeInHierarchy)
+            return false;
+        RiposteSpawns.Add(spawn);
+        return true;
+    }
+
     private static bool IsRoomSpawn(EnemySpawnPoint spawn) =>
         BreakableSyncManager.IsRoomLayer(Room, spawn.gameObject.scene.name) &&
+        IsSelectedRiposteSpawn(spawn) &&
         ((!spawn.SpawnOnArena && !spawn.EnemySpawnDisabled &&
           spawn.GetComponent<CherubCaptorSpawnConfigurator>() == null) || IsScriptedWaveSpawn(spawn));
 
@@ -417,7 +467,11 @@ internal static class EnemySync
             Main.Multiplayer.BossSyncManager.IsCurrentBoss(enemy))
             return;
 
-        string key = SpawnKey(spawn.transform);
+        string key = SpawnKey(spawn);
+#if COOP_DEBUG_TOOLS
+        if (RiposteSpawns.Contains(spawn))
+            ModLog.Info($"[CoopRiposte] room={Room} version={_roomVersion} point={spawn.name} variant={spawn.EntityName} key={key} defeated={IsEncounterEnemyDefeated(key)}");
+#endif
         RegisterEnemy(enemy, key, spawn, newlyCreated);
     }
 
@@ -438,6 +492,7 @@ internal static class EnemySync
                 EnemyShadowVisibility.Hide(previous);
                 previous.gameObject.SetActive(false);
             }
+            EnemyExecutionSync.RetirePrompt(previous);
             EnemyDeathVisuals.EndReplica(previous);
             LastSent.Remove(key);
             Keys.Remove(previous);
@@ -468,10 +523,10 @@ internal static class EnemySync
                 if (life <= 0f)
                     HideReplicatedEnemy(enemy);
                 else if (!enemy.Dead)
-                    enemy.CurrentLife = life;
+                    EnemyScaling.SetLife(enemy, life);
             }
             else
-                RoomLife[key] = enemy.Dead ? 0f : Mathf.Max(0f, enemy.CurrentLife);
+                RoomLife[key] = enemy.Dead ? 0f : EnemyScaling.Capture(enemy);
         }
         else
         {
@@ -512,11 +567,19 @@ internal static class EnemySync
         NewRoomSpawns.Clear();
     }
 
-    private static string SpawnKey(Transform point)
+    private static string SpawnKey(EnemySpawnPoint spawn)
     {
+        Transform point = spawn.transform;
         Vector3 position = point.position;
         string key = point.gameObject.scene.name + "@" + string.Format(CultureInfo.InvariantCulture,
             "{0:0.00},{1:0.00},{2:0.00}", position.x, position.y, position.z);
+        // Both variants share the same parent and world position. Keep the
+        // full path for all other spawns, including overlapping encounter waves.
+        if (IsRiposteVariant(spawn))
+        {
+            key = "riposte:" + key;
+            point = point.parent;
+        }
         for (Transform node = point; node != null; node = node.parent)
             key = node.name.Length.ToString(CultureInfo.InvariantCulture) + ":" + node.name + key;
         uint hash = 2166136261;
@@ -525,16 +588,139 @@ internal static class EnemySync
         return hash.ToString("x8", CultureInfo.InvariantCulture);
     }
 
+    // NewFlagellant calls TakeDamage first. Hold only this synchronous relay until
+    // the native KO decision, so both outcomes still produce a single hit packet.
+    [HarmonyPatch(typeof(Gameplay.GameControllers.Enemies.NewFlagellant.NewFlagellant), "Damage", new[] { typeof(Hit) })]
+    private static class EarlyDamageArea
+    {
+        internal struct Scope
+        {
+            internal Enemy Target;
+            internal bool Deferred;
+        }
+
+        internal static Scope Current;
+
+        private static void Prefix(Enemy __instance, out Scope __state)
+        {
+            __state = Current;
+            Current = new Scope { Target = __instance };
+        }
+
+        private static void Finalizer(Scope __state) => Current = __state;
+    }
+
+    // Enemy.Execution applies scalar damage before EnemyDamageArea.TakeDamage.
+    // Preserve the local decision (riposte, charged attack etc.) on that path only.
+    [HarmonyPatch(typeof(Enemy), nameof(Enemy.Execution), new[] { typeof(Hit) })]
+    private static class KnockdownHit
+    {
+        internal struct Scope
+        {
+            internal Enemy Target;
+            internal Hit Hit;
+            internal bool Applied;
+        }
+
+        internal static Scope Current;
+
+        private static void Prefix(Enemy __instance, Hit __0, out Scope __state)
+        {
+            __state = Current;
+            Current = default;
+            if (!_roomReady || !IsMirroredEnemy(__instance) || !__instance.IsExecutable ||
+                !(__0.DamageAmount > 0f) || float.IsInfinity(__0.DamageAmount) ||
+                __0.AttackingEntity == null || Core.Logic?.Penitent == null ||
+                (__0.AttackingEntity.GetComponentInParent<Penitent>() != Core.Logic.Penitent &&
+                 !PenitentSkillVisualSync.IsLocalAttackEffect(__0.AttackingEntity)))
+                return;
+            Current = new Scope { Target = __instance, Hit = __0 };
+        }
+
+        private static void Postfix(Enemy __instance, bool __result)
+        {
+            // The native floor test comes *after* Damage. A rejected KO continues
+            // into TakeDamage, which already relays the normal hit.
+            if (!ReferenceEquals(Current.Target, __instance))
+                return;
+            bool knockdown = __result && Current.Applied;
+            bool deferred = EarlyDamageArea.Current.Deferred && ReferenceEquals(EarlyDamageArea.Current.Target, __instance);
+            if (!knockdown && !deferred)
+                return;
+            Hit hit = Current.Hit;
+            if (knockdown)
+            {
+                ReplicaStun.Target = __instance;
+                ReplicaStun.Frame = Time.frameCount;
+                hit.DamageType = DamageArea.DamageType.Stunt;
+            }
+            if (!Keys.TryGetValue(__instance, out string key) || !ConfirmedEnemies.Contains(key) ||
+                EnemyDeathVisuals.IsPresenting(__instance))
+                return;
+            Main.Multiplayer.NetworkManager.SendBossPlayerDamage(_authority, Room, RoomDamageId(key), hit,
+                SwordImpactSync.IsSwordAttack);
+        }
+
+        private static void Finalizer(Scope __state) => Current = __state;
+    }
+
+    // All native Damage(Hit) implementations that accept Execution(hit) immediately
+    // call their own GetStun(hit). Only the room executor should transition the AI.
+    [HarmonyPatch]
+    private static class ReplicaStun
+    {
+        internal static Enemy Target;
+        internal static int Frame;
+
+        private static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            foreach (var type in AccessTools.GetTypesFromAssembly(typeof(Enemy).Assembly))
+            {
+                if (!type.IsSubclassOf(typeof(Enemy)))
+                    continue;
+                var method = AccessTools.DeclaredMethod(type, nameof(Enemy.GetStun), new[] { typeof(Hit) });
+                if (method != null && !method.IsAbstract)
+                    yield return method;
+            }
+        }
+
+        private static bool Prefix(Enemy __instance)
+        {
+            if (Time.frameCount != Frame || !ReferenceEquals(__instance, Target))
+                return true;
+            Target = null;
+            return false;
+        }
+    }
+
     private static bool Prefix(Entity __instance, float amount, string __1, out float __state)
     {
         __state = __instance != null ? __instance.CurrentLife : 0f;
         if (!Active || Executor ||
-            !(__instance is Enemy enemy) || !Keys.TryGetValue(enemy, out string key) ||
-            !(amount > 0f) || float.IsInfinity(amount))
+            !(__instance is Enemy enemy) || !Keys.TryGetValue(enemy, out string key))
             return true;
 
-        if (_roomReady && ConfirmedEnemies.Contains(key))
+        // Even at 1 HP the native damage is zero but the hit still causes a KO.
+        if (ReferenceEquals(KnockdownHit.Current.Target, enemy) && string.IsNullOrEmpty(__1))
         {
+            KnockdownHit.Current.Applied = true;
+            return false;
+        }
+        if (!(amount > 0f) || float.IsInfinity(amount))
+            return true;
+
+        if (_roomReady && ConfirmedEnemies.Contains(key) && !IsEncounterEnemyDefeated(key))
+        {
+            // Execution.OnUse calls KillEntity, which reaches this same damage hook.
+            // Send only one request and let the room owner calculate lethal damage.
+            if (EnemyExecutionSync.OwnsTarget(enemy))
+            {
+                Send("execute", key, 0f);
+                return false;
+            }
+#if COOP_DEBUG_TOOLS
+            LogInvisibleHit(enemy, key);
+#endif
             Send("hit", key, amount);
             if (!PenitentSkillVisualSync.InNativeSkillImpact && !string.IsNullOrEmpty(__1) && __1.Trim().Length != 0)
             {
@@ -551,10 +737,17 @@ internal static class EnemySync
         if (Active && Executor && __instance is Enemy enemy && Keys.TryGetValue(enemy, out string key) &&
             enemy.CurrentLife < __state)
         {
-            float life = Mathf.Max(0f, enemy.CurrentLife);
+            float life = EnemyScaling.Capture(enemy);
             RoomLife[key] = life;
             if (life == 0f)
+            {
+#if COOP_DEBUG_TOOLS
+                if (Spawners.TryGetValue(key, out var point) && RiposteSpawns.Contains(point))
+                    ModLog.Info($"[CoopRiposte] room={Room} version={_roomVersion} key={key} defeated=true");
+#endif
+                EnemyExecutionSync.RetirePrompt(enemy);
                 EnemyDeathVisuals.TrackDeath(key, enemy);
+            }
             bool skillImpact = PenitentSkillVisualSync.InNativeSkillImpact;
             // Native damage audio is captured when its FMOD instance starts.
             SendRoomEvent("impact/" + key + (skillImpact ? "//skill" : "/"));
@@ -566,7 +759,8 @@ internal static class EnemySync
     {
         if (!Active || Executor || !(area.OwnerEntity is Enemy enemy) || !Keys.TryGetValue(enemy, out string key))
             return false;
-        if (!_roomReady || !ConfirmedEnemies.Contains(key) || EnemyDeathVisuals.IsPresenting(enemy))
+        if (!_roomReady || !ConfirmedEnemies.Contains(key) || IsEncounterEnemyDefeated(key) ||
+            EnemyDeathVisuals.IsPresenting(enemy))
             return true;
         if (hit.AttackingEntity == null || Core.Logic?.Penitent == null ||
             (hit.AttackingEntity.GetComponentInParent<Penitent>() != Core.Logic.Penitent &&
@@ -574,9 +768,31 @@ internal static class EnemySync
             !(hit.DamageAmount > 0f) || float.IsInfinity(hit.DamageAmount))
             return false;
 
-        Main.Multiplayer.NetworkManager.SendBossPlayerDamage(_authority, Room, RoomDamageId(key), hit, SwordImpactSync.IsSwordAttack);
+#if COOP_DEBUG_TOOLS
+        LogInvisibleHit(enemy, key);
+#endif
+        if (ReferenceEquals(EarlyDamageArea.Current.Target, enemy) && enemy.IsExecutable && !enemy.Dead)
+            EarlyDamageArea.Current.Deferred = true;
+        else
+            Main.Multiplayer.NetworkManager.SendBossPlayerDamage(_authority, Room, RoomDamageId(key), hit, SwordImpactSync.IsSwordAttack);
         return true;
     }
+
+#if COOP_DEBUG_TOOLS
+    private static void LogInvisibleHit(Enemy enemy, string key)
+    {
+        if (!Replicas.TryGetValue(enemy, out var replica) || replica.LoggedInvisibleHit)
+            return;
+        var renderer = replica.Renderer;
+        if (renderer == null || (renderer.enabled && renderer.sprite != null &&
+            renderer.gameObject.activeInHierarchy && renderer.color.a > 0.01f && renderer.isVisible))
+            return;
+        replica.LoggedInvisibleHit = true;
+        ModLog.Warn($"[CoopEnemyVisibility] room={Room} enemy={enemy.name} key={key} pos={enemy.transform.position} " +
+            $"pose={replica.PresentedOrder} enabled={renderer.enabled} active={renderer.gameObject.activeInHierarchy} " +
+            $"sprite={renderer.sprite != null} alpha={renderer.color.a:F3} visible={renderer.isVisible}");
+    }
+#endif
 
     internal static void Receive(string sender, string message)
     {
@@ -677,6 +893,8 @@ internal static class EnemySync
         foreach (var replica in Replicas.Values)
             ClearReplicaMotion(replica);
         EnemyTargeting.Clear();
+        if (reset)
+            EnemyExecutionSync.Clear();
         EnemyDeathVisuals.ClearDeaths();
         UniversalProjectileSync.Clear();
         ExpositoWurmSync.Clear();
@@ -772,42 +990,54 @@ internal static class EnemySync
     private static void ReopenMissingRoomSpawns()
     {
         foreach (var spawn in Object.FindObjectsOfType<EnemySpawnPoint>())
+            ReopenMissingRoomSpawn(spawn);
+    }
+
+    private static void ReopenMissingRoomSpawn(EnemySpawnPoint spawn)
+    {
+        if (!IsRoomSpawn(spawn))
+            return;
+
+        var enemy = spawn.SpawnedEnemy;
+        if (enemy != null && (!enemy.Dead || Main.Multiplayer.BossSyncManager.IsCurrentBoss(enemy)))
+            return;
+        string key = SpawnKey(spawn);
+        bool hasSharedLife = RoomLife.TryGetValue(key, out float life);
+        if (!hasSharedLife && IsScriptedWaveSpawn(spawn))
+            return;
+        if (hasSharedLife && life <= 0f)
+            return;
+        if (!hasSharedLife && (spawn.Consumed || enemy != null) && !ConsumedInSession.Contains(key))
+            return;
+
+        if (spawn.HasEnemySpawned)
+            ReleaseDeadSpawn?.Invoke(spawn, null);
+        if (enemy != null)
         {
-            if (!IsRoomSpawn(spawn))
-                continue;
-
-            var enemy = spawn.SpawnedEnemy;
-            if (enemy != null && (!enemy.Dead || Main.Multiplayer.BossSyncManager.IsCurrentBoss(enemy)))
-                continue;
-            string key = SpawnKey(spawn.transform);
-            bool hasSharedLife = RoomLife.TryGetValue(key, out float life);
-            if (!hasSharedLife && IsScriptedWaveSpawn(spawn))
-                continue;
-            if (hasSharedLife && life <= 0f)
-                continue;
-            if (!hasSharedLife && (spawn.Consumed || enemy != null) && !ConsumedInSession.Contains(key))
-                continue;
-
-            if (enemy != null)
-            {
-                if (spawn.HasEnemySpawned)
-                    ReleaseDeadSpawn?.Invoke(spawn, null);
-                EnemyShadowVisibility.Hide(enemy);
-                enemy.gameObject.SetActive(false);
+            EnemyShadowVisibility.Hide(enemy);
+            enemy.gameObject.SetActive(false);
+            if (!EnemyExecutionSync.OwnsTarget(enemy))
                 Object.Destroy(enemy.gameObject);
-            }
+#if COOP_DEBUG_TOOLS
+            else
+                EnemyExecutionDiagnostics.Removing(enemy, "retained-reopen");
+#endif
+        }
 
-            try
-            {
-                _reopeningSpawn = spawn;
-                spawn.CreateEnemy();
-            }
-            finally
-            {
-                _reopeningSpawn = null;
-            }
-            if (spawn.SpawnedEnemy != null && spawn.SpawnedEnemy != enemy)
-                ModLog.Info($"[CoopEnemy] Restored spawn {key} in {Room}, roomVersion={_roomVersion}");
+        try
+        {
+            _reopeningSpawn = spawn;
+            spawn.CreateEnemy();
+        }
+        finally
+        {
+            _reopeningSpawn = null;
+        }
+        if (spawn.SpawnedEnemy != null && spawn.SpawnedEnemy != enemy)
+        {
+            if (RiposteSpawns.Contains(spawn))
+                spawn.SpawnedEnemy.gameObject.SetActive(true);
+            ModLog.Info($"[CoopEnemy] Restored spawn {key} in {Room}, roomVersion={_roomVersion}");
         }
     }
 
@@ -817,7 +1047,7 @@ internal static class EnemySync
         private static void Prefix(EnemySpawnPoint __0)
         {
             if (__0 != null && IsAuthoritativeEnemy(__0.SpawnedEnemy))
-                ConsumedInSession.Add(SpawnKey(__0.transform));
+                ConsumedInSession.Add(SpawnKey(__0));
         }
     }
 
@@ -837,27 +1067,50 @@ internal static class EnemySync
 
     private static void ResetNativeSpawns()
     {
-        foreach (var entry in Spawners)
+        // OnDestroyEntity only unregisters native listeners. A destroyed replica
+        // can still occupy its spawn slot without ever having fired OnDeath.
+        foreach (var spawn in Object.FindObjectsOfType<EnemySpawnPoint>())
         {
-            var spawn = entry.Value;
-            if (spawn == null || !Enemies.TryGetValue(entry.Key, out var enemy) ||
-                enemy == null || spawn.SpawnedEnemy != enemy)
+            if (!IsRoomSpawn(spawn))
                 continue;
-            bool sharedDeath = RoomLife.TryGetValue(entry.Key, out float life) && life <= 0f;
+            var enemy = spawn.SpawnedEnemy;
+            if (enemy == null)
+            {
+                if (spawn.HasEnemySpawned)
+                    ReleaseDeadSpawn?.Invoke(spawn, null);
+                continue;
+            }
+            if (!Keys.TryGetValue(enemy, out string key))
+                continue;
+            bool sharedDeath = RoomLife.TryGetValue(key, out float life) && life <= 0f;
             if (!enemy.Dead && !sharedDeath && !HiddenEnemies.Contains(enemy) && !EnemyDeathVisuals.IsPresenting(enemy) &&
                 !WorldEventSync.IsUnfinishedWaveSpawn(spawn))
                 continue;
             // Dispose the actor so its spawner can rebuild it for the next attempt.
-            ReleaseDeadSpawn?.Invoke(spawn, null);
+            if (spawn.HasEnemySpawned)
+                ReleaseDeadSpawn?.Invoke(spawn, null);
             EnemyShadowVisibility.Hide(enemy);
             enemy.gameObject.SetActive(false);
-            Object.Destroy(enemy.gameObject);
+            if (!EnemyExecutionSync.OwnsTarget(enemy))
+                Object.Destroy(enemy.gameObject);
+#if COOP_DEBUG_TOOLS
+            else
+                EnemyExecutionDiagnostics.Removing(enemy, "retained-reset");
+#endif
         }
         ReleaseGuestState(keepEnemyState: true);
         HiddenEnemies.Clear();
         GuestLife.Clear();
         ClearActors();
         Core.Logic?.EnemySpawner?.RespawnDeadEnemies();
+        // A rest recreates disabled standby actors without rerunning ON LEVEL READY.
+        foreach (var spawn in RiposteSpawns)
+            if (spawn != null && spawn.gameObject.activeInHierarchy && spawn.SpawnedEnemy != null &&
+                !spawn.SpawnedEnemy.Dead && !spawn.SpawnedEnemy.gameObject.activeSelf)
+                spawn.SpawnedEnemy.gameObject.SetActive(true);
+#if COOP_DEBUG_TOOLS
+        ModLog.Info($"[CoopRest] room={Room} version={_roomVersion} recreated={NewRoomSpawns.Count}");
+#endif
     }
 
     private static bool IsRoomAudioEvent(string[] parts) =>
@@ -1022,6 +1275,28 @@ internal static class EnemySync
                 return;
         }
 
+        if (Executor && parts[1] == "execute")
+        {
+            var player = Main.Multiplayer.OtherPlayerManager.FindActivePlayer(sender);
+            if (amount == 0f && player != null && !player.IsDead && !enemy.Dead &&
+                enemy.IsExecutable && enemy.gameObject.activeInHierarchy && EnemyExecutionSync.HasPrompt(enemy))
+            {
+                enemy.KillEntity();
+#if COOP_DEBUG_TOOLS
+                ModLog.Info($"[CoopExecution] room={Room} key={parts[2]} nativeKill={enemy.Dead}");
+#endif
+                // Only the initiating PC runs Execution.InteractionEnd, which
+                // destroys the target. Retire the authority's copy after OnDeath.
+                if (enemy != null && enemy.Dead && !EnemyExecutionSync.OwnsTarget(enemy))
+                {
+                    EnemyShadowVisibility.Hide(enemy);
+                    enemy.gameObject.SetActive(false);
+                    Object.Destroy(enemy.gameObject);
+                }
+            }
+            return;
+        }
+
         if (Executor && parts[1] == "hit" && amount > 0f && !enemy.Dead && !_applyingDamage)
         {
             try
@@ -1045,6 +1320,13 @@ internal static class EnemySync
     {
         if (amount <= 0f)
         {
+            EnemyExecutionSync.RetirePrompt(enemy);
+            if (!enemy.Dead && (!_roomReady || !enemy.gameObject.activeSelf) &&
+                !EnemyExecutionSync.OwnsTarget(enemy))
+            {
+                HideReplicatedEnemy(enemy);
+                return;
+            }
             EnemyShadowVisibility.Hide(enemy);
             if (!enemy.Dead && enemy.gameObject.activeSelf)
             {
@@ -1062,16 +1344,15 @@ internal static class EnemySync
         }
         else if (!enemy.Dead)
         {
+            // Life may arrive before motion. Keep the native pose until the executor
+            // supplies visibility, since this enemy can already receive hits.
             PauseGuestEnemy(enemy);
             if (!GuestLife.ContainsKey(enemy))
-                GuestLife.Add(enemy, enemy.CurrentLife);
+                GuestLife.Add(enemy, EnemyScaling.Capture(enemy));
             EnemyDeathVisuals.EndReplica(enemy);
-            enemy.CurrentLife = amount;
+            EnemyScaling.SetLife(enemy, amount);
             if (HiddenEnemies.Remove(enemy))
                 enemy.gameObject.SetActive(true);
-            var replica = Replicas[enemy];
-            if (replica.PresentedOrder == 0 && replica.Renderer != null)
-                replica.Renderer.enabled = false;
         }
     }
 
@@ -1119,14 +1400,15 @@ internal static class EnemySync
         internal float Time, Angle, Phase, Rate;
         internal int State, Clip;
         internal Sprite Sprite;
-        internal bool FlipX, FlipY, Visible;
+        internal bool FlipX, FlipY, Visible, KnockedDown;
+        internal byte Alpha;
         internal string Transform;
 
         internal bool Redundant(SentPose last)
         {
             float dt = Time - last.Time;
             if (dt <= 0f || dt >= 0.049f || State != last.State || Clip != last.Clip ||
-                Rate != last.Rate || Sprite != last.Sprite || Visible != last.Visible ||
+                KnockedDown != last.KnockedDown || Rate != last.Rate || Sprite != last.Sprite || Visible != last.Visible || Alpha != last.Alpha ||
                 FlipX != last.FlipX || FlipY != last.FlipY || Transform != last.Transform ||
                 Mathf.Abs(Mathf.DeltaAngle(Angle, last.Angle)) > 0.01f ||
                 Phase < last.Phase || (Clip != 0 && Mathf.Abs(Phase - last.Phase - Rate * dt) > 0.01f))
@@ -1176,7 +1458,9 @@ internal static class EnemySync
         {
             Time = Time.unscaledTime, Position = position, Angle = rotation.z, Transform = spriteTransform,
             State = stateHash, Phase = normalizedTime, Rate = rate, Clip = clipKey,
+            KnockedDown = EnemyExecutionSync.HasPrompt(enemy),
             Visible = renderer != null && renderer.enabled, Sprite = renderer != null ? renderer.sprite : null,
+            Alpha = renderer != null ? (byte)Mathf.RoundToInt(Mathf.Clamp01(renderer.color.a) * 255f) : byte.MaxValue,
             FlipX = renderer != null && renderer.flipX, FlipY = renderer != null && renderer.flipY
         };
         if (scene == null && LastSent.TryGetValue(key, out var last))
@@ -1192,7 +1476,9 @@ internal static class EnemySync
             if (elapsed > 0.001f && elapsed < 0.1f)
                 sample.Velocity = (position - last.Position) / elapsed;
         }
-        string sprite = sample.Visible ? EnemyDeathVisuals.EncodeSprite(sample.Sprite) : string.Empty;
+        // A disabled renderer alone is ambiguous. The reserved marker is outside the sprite base64 alphabet.
+        string sprite = sample.KnockedDown ? EnemyExecutionSync.Marker :
+            sample.Visible ? EnemyDeathVisuals.EncodeSprite(sample.Sprite) : string.Empty;
         string payload = "motion/" + key + "/" + string.Format(CultureInfo.InvariantCulture,
             "{0:0.###}/{1:0.###}/{2:0.###}/{3:0.##}/{4}/{5}/", position.x, position.y, position.z, rotation.z,
             renderer != null && renderer.flipX ? 1 : 0, renderer != null && renderer.flipY ? 1 : 0);
@@ -1202,10 +1488,16 @@ internal static class EnemySync
         string prefix = EventPrefix + (scene ?? Room) + "/" + _roomVersion.ToString(CultureInfo.InvariantCulture) + "/" + payload;
         string stamp = "/" + Time.unscaledTime.ToString("R", CultureInfo.InvariantCulture);
         int remaining = byte.MaxValue - System.Text.Encoding.UTF8.GetByteCount(prefix) - stamp.Length;
-        if (sprite.Length > remaining)
+        // Keep the motion field count unchanged. Opaque poses use the original encoding.
+        // A root renderer (or a packet too small for the transform) can carry alpha alone.
+        string opacity = sample.Alpha == byte.MaxValue ? string.Empty : sample.Alpha.ToString(CultureInfo.InvariantCulture);
+        int alphaBytes = opacity.Length == 0 ? 0 : opacity.Length + 1;
+        if (sprite.Length + alphaBytes > remaining)
             sprite = "*";
-        if (sprite.Length + spriteTransform.Length > remaining)
+        if (sprite.Length + spriteTransform.Length + alphaBytes > remaining)
             spriteTransform = string.Empty;
+        if (alphaBytes != 0)
+            spriteTransform += (spriteTransform.Length == 0 ? "/" : ",") + opacity;
         if (sprite.Length + spriteTransform.Length + animatorPose.Length > remaining)
             animatorPose = string.Empty;
         if (TrySendRoomEvent(payload + sprite + stamp + animatorPose + spriteTransform, scene))
@@ -1263,6 +1555,11 @@ internal static class EnemySync
         }
         Vector3 point = new Vector3(x, y, z);
         RemotePositions[enemy] = point;
+        bool knockedDown = parts[9] == EnemyExecutionSync.Marker;
+        if (knockedDown)
+            EnemyExecutionSync.ReceivePrompt(enemy, point);
+        else
+            EnemyExecutionSync.ClearConfirmedPrompt(enemy);
         Quaternion rotation = Quaternion.Euler(0f, 0f, angle);
         bool started = replica.MotionSmoother.SetSnapshotTarget(point, rotation, enemy.transform.localScale,
             localPosition: false, sampleInterval: SnapshotInterval,
@@ -1273,7 +1570,8 @@ internal static class EnemySync
         {
             Time = replica.MotionSmoother.LatestSampleTime,
             Order = message.Order,
-            Sprite = parts[9],
+            Sprite = knockedDown ? string.Empty : parts[9],
+            Alpha = byte.MaxValue,
             FlipX = parts[7] == "1",
             FlipY = parts[8] == "1"
         };
@@ -1303,7 +1601,10 @@ internal static class EnemySync
     private static void ReadSpriteTransform(string value, ref VisualSnapshot pose)
     {
         string[] fields = value.Split(',');
-        if (fields.Length != 7 ||
+        if ((fields.Length == 1 || fields.Length == 8) &&
+            byte.TryParse(fields[fields.Length - 1], NumberStyles.None, CultureInfo.InvariantCulture, out byte alpha))
+            pose.Alpha = alpha;
+        if ((fields.Length != 7 && fields.Length != 8) ||
             !InteractableSoundSync.TryNumber(fields[0], out float x) ||
             !InteractableSoundSync.TryNumber(fields[1], out float y) ||
             !InteractableSoundSync.TryNumber(fields[2], out float z) ||
@@ -1379,6 +1680,7 @@ internal static class EnemySync
         renderer.flipX = pose.FlipX;
         renderer.flipY = pose.FlipY;
         renderer.enabled = pose.Sprite.Length != 0;
+        SetSpriteAlpha(renderer, pose.Alpha / 255f);
         if (pose.HasSpriteTransform && replica.Root != null && renderer.transform != replica.Root)
         {
             var visual = renderer.transform;
@@ -1386,6 +1688,15 @@ internal static class EnemySync
             visual.rotation = replica.Root.rotation * Quaternion.Euler(0f, 0f, pose.SpriteAngle);
             visual.localScale = pose.SpriteScale;
         }
+    }
+
+    private static void SetSpriteAlpha(SpriteRenderer renderer, float alpha)
+    {
+        var tint = renderer.color;
+        if (Mathf.Abs(tint.a - alpha) < 0.5f / 255f)
+            return;
+        tint.a = alpha;
+        renderer.color = tint;
     }
 
     private static bool ApplyAnimatorSnapshot(Replica replica, int stateHash, float normalizedTime)
@@ -1406,6 +1717,30 @@ internal static class EnemySync
         return true;
     }
 
+    // These two native OnDisable handlers only call Fade(0, 0). Don't queue
+    // that tween over the first received pose when we pause the replica.
+    [HarmonyPatch]
+    private static class PauseFadePatch
+    {
+        private static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            yield return AccessTools.DeclaredMethod(typeof(Gameplay.GameControllers.Enemies.BellGhost.Animator.BellGhostAnimatorInyector), "OnDisable");
+            yield return AccessTools.DeclaredMethod(typeof(Gameplay.GameControllers.Enemies.PontiffHusk.Animator.PontiffHuskAnimatorInyector), "OnDisable");
+        }
+
+        private static EnemyAnimatorInyector _pausing;
+
+        internal static void Pause(EnemyAnimatorInyector part)
+        {
+            var previous = _pausing;
+            _pausing = part;
+            try { part.enabled = false; }
+            finally { _pausing = previous; }
+        }
+
+        private static bool Prefix(EnemyAnimatorInyector __instance) => !ReferenceEquals(_pausing, __instance);
+    }
+
     private static void PauseGuestEnemy(Enemy enemy)
     {
         if (Replicas.ContainsKey(enemy))
@@ -1416,6 +1751,7 @@ internal static class EnemySync
             Renderer = renderer,
             OriginalSprite = renderer != null ? renderer.sprite : null,
             OriginalVisibility = renderer != null && renderer.enabled,
+            OriginalAlpha = renderer != null ? renderer.color.a : 1f,
             OriginalSpritePosition = renderer != null ? renderer.transform.localPosition : Vector3.zero,
             OriginalSpriteRotation = renderer != null ? renderer.transform.localRotation : Quaternion.identity,
             OriginalSpriteScale = renderer != null ? renderer.transform.localScale : Vector3.one,
@@ -1458,7 +1794,10 @@ internal static class EnemySync
             if (behaviour != null && behaviour.enabled)
             {
                 replica.Paused.Add(behaviour);
-                behaviour.enabled = false;
+                if (behaviour is EnemyAnimatorInyector inyector)
+                    PauseFadePatch.Pause(inyector);
+                else
+                    behaviour.enabled = false;
             }
         }
     }
@@ -1469,6 +1808,7 @@ internal static class EnemySync
         {
             replica.Renderer.sprite = replica.OriginalSprite;
             replica.Renderer.enabled = replica.OriginalVisibility;
+            SetSpriteAlpha(replica.Renderer, replica.OriginalAlpha);
             var visual = replica.Renderer.transform;
             if (visual != replica.Root)
             {

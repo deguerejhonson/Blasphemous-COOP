@@ -265,7 +265,8 @@ namespace Blasphemous.Multiplayer.Client.Data
             new FlagState("D09Z01S08_WALLDESTROYED", null),
             new FlagState("D09Z01S10_ELEVATORUSED", null),
 
-            new FlagState("D20Z01S11_PERPETVAWALL", null), // Echoes
+            new FlagState("D20Z01S06_ECHOESGATE", null), // Echoes, shared by S06 and S07
+            new FlagState("D20Z01S11_PERPETVAWALL", null),
 
             // Randomizer
             new FlagState("LOCATION_*", null),

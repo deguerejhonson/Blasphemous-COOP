@@ -57,22 +57,4 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers.PersistentObjects
             return false;
         }
     }
-
-    [HarmonyPatch(typeof(Lever), "SetCurrentPersistentState")]
-    class LeverLoad_Patch
-    {
-        public static bool Prefix(PersistentManager.PersistentData data, Lever __instance)
-        {
-            if (data != null)
-            {
-                // This method is being called normally - only execute if object hasn't been interacted with
-                return !Main.Multiplayer.ProgressManager.IsObjectInteracted(__instance.GetPersistenID());
-            }
-
-            if (WorldMovementSync.UsesCabinSync(__instance, __instance.GetPersistenID())) return false;
-            __instance.Consumed = true;
-            __instance.SetLeverDownInstantly();
-            return false;
-        }
-    }
 }

@@ -104,8 +104,8 @@ namespace Blasphemous.Multiplayer.Client.Players
 
             // Animation
             CharacterAnim = body.AddComponent<Animator>();
-            CharacterAnim.runtimeAnimatorController = UnityReferences.PlayerAnimator;
             body.AddComponent<RemotePenitentAnimationEvents>().Player = this;
+            CharacterAnim.runtimeAnimatorController = UnityReferences.PlayerAnimator;
 
             // Native proximity sensors read the tag on the collider's own object.
             // The separate presentation and sword must never impersonate a player.
@@ -697,14 +697,7 @@ namespace Blasphemous.Multiplayer.Client.Players
             if (UniversalProjectileSync.TryRelayValidatedHit(this, hit))
                 return;
 
-            Entity attackerEntity = hit.AttackingEntity != null
-                ? hit.AttackingEntity.GetComponentInParent<Entity>()
-                : null;
-            attackerEntity = (Entity)BossSync.ExpositoWurmSync.DamageOwner(attackerEntity, hit.AttackingEntity) ?? attackerEntity;
-            attackerEntity = (Entity)BossSync.BurntFaceSync.DamageOwner(attackerEntity, hit.AttackingEntity) ?? attackerEntity;
-            attackerEntity = (Entity)BossSync.ThreeAnguishesSync.DamageOwner(attackerEntity, hit.AttackingEntity) ?? attackerEntity;
-            attackerEntity = (Entity)BossSync.TenPiedadSync.DamageOwner(attackerEntity, hit.AttackingEntity) ?? attackerEntity;
-            attackerEntity = BossSync.BossChoreographySync.DamageOwner(attackerEntity, hit.AttackingEntity);
+            Entity attackerEntity = BossSync.BossSyncManager.ResolveAttackOwner(hit.AttackingEntity);
             if (Main.Multiplayer.SteamSessionManager.IsHost &&
                 Main.Multiplayer.BossSyncManager.HasActiveHostBossFight && attackerEntity != null &&
                 !Main.Multiplayer.BossSyncManager.IsCurrentBoss(attackerEntity))

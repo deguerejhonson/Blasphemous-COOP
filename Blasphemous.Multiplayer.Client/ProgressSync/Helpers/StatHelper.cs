@@ -115,7 +115,8 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers
     {
         public static bool Prefix(Attribute __instance)
         {
-            if (Main.Multiplayer.SteamSessionManager.IsInLobby)
+            // Both upgrades belong to the local altar interaction, including on direct connections.
+            if (__instance is MeaCulpa || __instance is Strength || Main.Multiplayer.SteamSessionManager.IsInLobby)
                 return true;
 
             // If receiving upgrade, then just upgrade and skip send
@@ -130,8 +131,6 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers
             string type = null;
             if (__instance.GetType() == typeof(Life))               type = "LIFE";
             else if (__instance.GetType() == typeof(Fervour))       type = "FERVOUR";
-            else if (__instance.GetType() == typeof(Strength))      type = "STRENGTH";
-            else if (__instance.GetType() == typeof(MeaCulpa))      type = "MEACULPA";
             else if (__instance.GetType() == typeof(BeadSlots))     type = "BEADSLOTS";
             else if (__instance.GetType() == typeof(Flask))         type = "FLASK";
             else if (__instance.GetType() == typeof(FlaskHealth))   type = "FLASKHEALTH";

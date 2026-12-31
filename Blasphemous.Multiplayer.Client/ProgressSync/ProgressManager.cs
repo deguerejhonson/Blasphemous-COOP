@@ -42,7 +42,6 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync
             { ProgressType.Collectible, new CollectibleHelper() },
             { ProgressType.QuestItem, new QuestItemHelper() },
             { ProgressType.PlayerStat, new StatHelper() },
-            { ProgressType.SwordSkill, new SwordSkillHelper() },
             { ProgressType.MapCell, new MapCellHelper() },
             { ProgressType.Flag, new FlagHelper() },
             { ProgressType.PersistentObject, new PersistentObjectHelper() },
@@ -161,6 +160,8 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync
                 Helpers.PersistentObjects.ConfessorStatueSync.RestoreOnEntry();
             foreach (PersistentObject persistence in Object.FindObjectsOfType<PersistentObject>())
             {
+                if (!Helpers.PersistentObjects.WorldShortcutSync.MatchesRoom(persistence, scene))
+                    continue;
                 int objectSceneIdx = PersistentStates.getObjectSceneIndex(scene, persistence.GetPersistenID());
                 string objectSceneId = scene + "~" + objectSceneIdx;
 
@@ -172,15 +173,20 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync
             }
         }
 
+        internal static PersistentObject RestoringObject { get; private set; }
+
         internal static void RestorePersistentObject(PersistentObject persistence)
         {
+            var previous = RestoringObject;
             var audio = WorldNativeAudioSync.EnterPersistentRestore();
+            RestoringObject = persistence;
             try
             {
                 persistence.SetCurrentPersistentState(null, false, null);
             }
             finally
             {
+                RestoringObject = previous;
                 WorldNativeAudioSync.Restore(audio);
             }
         }
@@ -193,7 +199,8 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync
 
         public void AddInteractedObject(string objectSceneId)
         {
-            interactedPersistenceObjects.Add(objectSceneId);
+            if (!IsObjectInteracted(objectSceneId))
+                interactedPersistenceObjects.Add(objectSceneId);
         }
 
         public List<string> GetAllInteractedObjects()

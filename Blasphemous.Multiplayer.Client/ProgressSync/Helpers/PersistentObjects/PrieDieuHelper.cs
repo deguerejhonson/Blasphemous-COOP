@@ -1,5 +1,9 @@
 using Blasphemous.ModdingAPI;
 using Framework.Managers;
+using Gameplay.GameControllers.Enemies.Framework.IA;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Tools.Level.Interactables;
 
@@ -18,10 +22,32 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers.PersistentObjects
         }
     }
 
-    [HarmonyPatch(typeof(LogicManager), nameof(LogicManager.UsePrieDieu))]
-    class PrieDieuRestSyncPatch
+    [HarmonyPatch]
+    internal static class PrieDieuRestSyncPatch
     {
-        private static void Postfix() => Main.Multiplayer?.WorldResetManager?.OnLocalPrieDieuUsed();
+        // ReActivationLogic can stay in the kneeling menu indefinitely. UsePrieDieu
+        // runs only after that menu closes. Both paths respawn enemies before then.
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.EnumeratorMoveNext(AccessTools.DeclaredMethod(typeof(PrieDieu), "ActivationLogic"));
+            yield return AccessTools.EnumeratorMoveNext(AccessTools.DeclaredMethod(typeof(PrieDieu), "ReActivationLogic"));
+        }
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            var respawn = AccessTools.DeclaredMethod(typeof(EnemySpawner), nameof(EnemySpawner.RespawnDeadEnemies));
+            var notify = AccessTools.DeclaredMethod(typeof(PrieDieuRestSyncPatch), nameof(AfterRest));
+            foreach (var instruction in instructions)
+            {
+                yield return instruction;
+                if (instruction.Calls(respawn))
+                    yield return new CodeInstruction(OpCodes.Call, notify);
+            }
+        }
+
+        // Only calls originating inside a local Prie Dieu can publish a reset.
+        // Respawning from a received room snapshot cannot echo back to the server.
+        private static void AfterRest() => Main.Multiplayer?.WorldResetManager?.OnLocalPrieDieuUsed();
     }
 
     [HarmonyPatch(typeof(PrieDieu), "GetCurrentPersistentState")]

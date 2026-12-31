@@ -27,6 +27,7 @@ internal static class WorldNativeAudioSync
         ["Gameplay.GameControllers.Environment.Traps.Turrets.BasicTurret"] = new[] { "PlayShoot" },
         ["Tools.Level.Actionables.BasicTrap"] = new[] { "Update", "OnTrapRetreat", "OnAnticipationEnd" },
         ["Tools.Level.Actionables.Gate"] = new[] { "PlayAudio" },
+        ["Tools.Level.Actionables.TriggerReceiver"] = new[] { "Use" },
         ["Tools.Level.Actionables.ActionableLadder"] = new[] { "Open" },
         ["Tools.Level.Actionables.BreakableWall"] = new[] { "PlayBreakSound" },
         ["Tools.Level.Actionables.DestroyableBridge"] = new[] { "PlaySound" },

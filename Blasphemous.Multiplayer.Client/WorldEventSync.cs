@@ -646,6 +646,7 @@ internal static class WorldEventSync
     {
         private static void Prefix(EnableStandByEnemies __instance)
         {
+            EnemySync.ObserveRiposteSelection(__instance);
             if (ForFsm(__instance.Fsm) is not Attempt attempt || !attempt.Started || attempt.Completed ||
                 __instance.EnemySpawnPoint?.Values == null)
                 return;

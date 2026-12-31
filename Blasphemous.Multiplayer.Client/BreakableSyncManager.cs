@@ -159,10 +159,13 @@ namespace Blasphemous.Multiplayer.Client
             {
                 _epoch = epoch;
                 GuestWorldBaseline.ClearSessionBrokenObjects();
+                // The game clears the full hash list only on the PC using the altar.
+                // Restore registered objects first so Restore can remove their local flags.
                 _broken.Clear();
                 _pending.Clear();
                 foreach (var pair in _objects)
                     ApplyState(pair.Key, pair.Value);
+                Core.Logic?.BreakableManager?.Reset();
                 return;
             }
             if (string.IsNullOrEmpty(_scene) || scene != _scene)
