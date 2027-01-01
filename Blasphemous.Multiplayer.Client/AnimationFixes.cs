@@ -834,12 +834,13 @@ namespace Blasphemous.Multiplayer.Client
     [HarmonyPatch(typeof(PR202TeleportBehaviour), "OnStateEnter")]
     class PR202TeleportBehaviourEnter_Patch
     {
-        public static bool Prefix(Animator animator) => animator.name == "Body";
+        public static bool Prefix(Animator animator) => animator != null && animator == Core.Logic?.Penitent?.Animator;
     }
     [HarmonyPatch(typeof(PR202TeleportBehaviour), "OnStateExit")]
     class PR202TeleportBehaviourExit_Patch
     {
-        public static bool Prefix(Animator animator) => animator.name == "Body";
+        // The native exit calls Respawn and arms the process-wide ShouldUnfillChalice.
+        public static bool Prefix(Animator animator) => animator != null && animator == Core.Logic?.Penitent?.Animator;
     }
 
 

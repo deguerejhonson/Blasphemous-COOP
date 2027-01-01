@@ -9,8 +9,11 @@ using Gameplay.GameControllers.Effects.Entity;
 using Gameplay.GameControllers.Entities;
 using Gameplay.GameControllers.Entities.Animations;
 using Gameplay.GameControllers.Entities.StateMachine;
+using Gameplay.GameControllers.Enemies.BellCarrier;
 using Gameplay.GameControllers.Enemies.Framework.IA;
 using Gameplay.GameControllers.Enemies.Framework.Damage;
+using Gameplay.GameControllers.Enemies.WallEnemy;
+using Gameplay.GameControllers.Enemies.WallEnemy.AI;
 using Gameplay.GameControllers.Penitent;
 using HarmonyLib;
 using NodeCanvas.BehaviourTrees;
@@ -33,6 +36,12 @@ internal static class EnemySync
     private static readonly Dictionary<string, Enemy> Enemies = new();
     private static readonly Dictionary<Enemy, string> Keys = new();
     private static readonly Dictionary<string, EnemySpawnPoint> Spawners = new();
+    // Ordinary points missing on this PC still have a key, even before CreateEnemy.
+    private static readonly Dictionary<string, EnemySpawnPoint> MissingSpawns = new();
+    // Index the arena's inactive points, not the actors. Future waves must not
+    // enter RoomLife, targeting or the FSM's death count just by loading a room.
+    private static readonly Dictionary<string, EnemySpawnPoint> ArenaPoints = new();
+    private static readonly HashSet<EnemySpawnPoint> AdmittedArenaPoints = new();
     private static readonly Dictionary<string, float> RoomLife = new();
     private static readonly HashSet<string> ConfirmedEnemies = new();
     private static readonly HashSet<Enemy> HiddenEnemies = new();
@@ -43,6 +52,7 @@ internal static class EnemySync
     private static readonly HashSet<Enemy> RewardedEnemies = new();
     private static readonly HashSet<string> ConsumedInSession = new();
     private static readonly HashSet<EnemySpawnPoint> RiposteSpawns = new();
+    private static readonly HashSet<EnemySpawnPoint> HiddenStandbyPoints = new();
     private static readonly List<float> PendingRewards = new();
     private static readonly List<RoomEvent> PendingRoomEvents = new();
     private static readonly Dictionary<string, RoomEvent> PendingMotions = new();
@@ -110,9 +120,14 @@ internal static class EnemySync
         internal SpriteRenderer Renderer;
         internal Sprite OriginalSprite;
         internal bool OriginalVisibility, UsesReceivedSprite;
+        internal WallEnemy Alcove;
+        internal BellCarrier Carrier;
+        internal bool OriginalCarrierBlock;
+        internal Collider2D GhostHurtbox;
+        internal bool OriginalGhostHurtbox;
         internal float OriginalAlpha;
 #if COOP_DEBUG_TOOLS
-        internal bool LoggedInvisibleHit;
+        internal bool LoggedInvisibleHit, LoggedAlcoveRepair;
 #endif
         internal Vector3 OriginalSpritePosition, OriginalSpriteScale;
         internal Quaternion OriginalSpriteRotation;
@@ -219,6 +234,10 @@ internal static class EnemySync
         Enemies.Clear();
         Keys.Clear();
         Spawners.Clear();
+        ArenaPoints.Clear();
+        AdmittedArenaPoints.Clear();
+        HiddenStandbyPoints.Clear();
+        MissingSpawns.Clear();
         NewRoomSpawns.Clear();
         RoomLife.Clear();
         ConfirmedEnemies.Clear();
@@ -300,8 +319,10 @@ internal static class EnemySync
             if (!_roomReady)
                 return;
         }
-        // The tutorial coroutine can activate a standby actor after the room snapshot.
-        foreach (var spawn in RiposteSpawns)
+        // Standby activations can finish after a replicated death, including
+        // a second proximity trigger aimed at the same actor. Arena VFX have
+        // their own delayed-activation guard in WorldEventSync.
+        foreach (var spawn in HiddenStandbyPoints)
         {
             var enemy = spawn != null ? spawn.SpawnedEnemy : null;
             if (enemy != null && enemy.gameObject.activeSelf && HiddenEnemies.Contains(enemy))
@@ -410,10 +431,54 @@ internal static class EnemySync
             Send("life", state.Key, state.Value, scene);
     }
 
-    private static void RefreshEnemies()
+    private static void RefreshEnemies(string missingKey = null)
     {
         foreach (var spawn in Object.FindObjectsOfType<EnemySpawnPoint>())
+        {
+            // An initially inactive point was absent from the room's spawn index.
+            // Reuse the normal lookup for an unknown actor, only on confirmed life.
+            if (missingKey != null && spawn.SpawnedEnemy == null && IsOrdinarySpawn(spawn) &&
+                SpawnKey(spawn) == missingKey)
+            {
+                MissingSpawns[missingKey] = spawn;
+                RecoverMissingSpawn(missingKey, spawn);
+                missingKey = null;
+            }
             RegisterSpawn(spawn);
+        }
+    }
+
+    private static bool IsOrdinarySpawn(EnemySpawnPoint spawn) =>
+        spawn != null && spawn.isActiveAndEnabled && spawn.EnablePersistence &&
+        !spawn.SpawnOnArena && !spawn.EnemySpawnDisabled && spawn.SelectedEnemy != null &&
+        (spawn.SpawnEnabledEnemy || IsProximityStandby(spawn)) &&
+        !IsScriptedWaveSpawn(spawn) && IsRoomSpawn(spawn);
+
+    // Single-trigger ambushes have no shared gates or wave counter. Unlike
+    // REGULAR variants, the unnamed standby actors here are selected by
+    // EnableStandByEnemies. Only a visible executor pose can wake a replica.
+    private static bool IsProximityStandby(EnemySpawnPoint spawn) =>
+        string.IsNullOrEmpty(spawn.EntityName) && Room is
+            "D05Z01S02" or "D05Z01S08" or "D05Z02S01" or "D05Z02S03" or
+            "D05Z02S05" or "D05Z02S06" or "D05Z02S11" or "D09Z01S07";
+
+    // Only a positive life message from this room's executor can reopen a
+    // locally consumed point. Cached motion alone must never resurrect an actor.
+    private static void RecoverMissingSpawn(string key, EnemySpawnPoint spawn)
+    {
+        if (_reopeningSpawn != null || Core.LevelManager?.InsideChangeLevel != false ||
+            !IsOrdinarySpawn(spawn) || SpawnKey(spawn) != key)
+            return;
+        var enemy = spawn.SpawnedEnemy;
+        if (enemy != null && (!enemy.Dead || EnemyExecutionSync.OwnsTarget(enemy) ||
+            EnemyDeathVisuals.IsPresenting(enemy) || EnemyExecutionSync.HasPrompt(enemy)))
+            return;
+
+        ReopenMissingRoomSpawn(spawn);
+#if COOP_DEBUG_TOOLS
+        if (spawn.SpawnedEnemy != null && spawn.SpawnedEnemy != enemy)
+            ModLog.Info($"[CoopEnemyVisibility] room={Room} key={key} recovered={spawn.SpawnedEnemy.name} reason=late-life");
+#endif
     }
 
     // The riposte tutorial selects one of two identical prefabs at each position.
@@ -454,10 +519,67 @@ internal static class EnemySync
         BreakableSyncManager.IsRoomLayer(Room, spawn.gameObject.scene.name) &&
         IsSelectedRiposteSpawn(spawn) &&
         ((!spawn.SpawnOnArena && !spawn.EnemySpawnDisabled &&
+          (spawn.SpawnEnabledEnemy || !IsManagedArenaPoint(spawn)) &&
           spawn.GetComponent<CherubCaptorSpawnConfigurator>() == null) || IsScriptedWaveSpawn(spawn));
 
     private static bool IsScriptedWaveSpawn(EnemySpawnPoint spawn) =>
-        SpecialEncounterSync.IsAmbushSpawn(spawn) || WorldEventSync.IsWaveSpawn(spawn);
+        AdmittedArenaPoints.Contains(spawn) || SpecialEncounterSync.IsAmbushSpawn(spawn) || WorldEventSync.IsWaveSpawn(spawn);
+
+    internal static bool IsManagedArenaPoint(EnemySpawnPoint spawn) =>
+        spawn != null && !spawn.SpawnEnabledEnemy && !spawn.EnemySpawnDisabled && spawn.SelectedEnemy != null &&
+        BreakableSyncManager.IsRoomLayer(Room, spawn.gameObject.scene.name) &&
+        (WorldEventSync.ArenaFor(spawn) != null || SpecialEncounterSync.IsAmbushSpawn(spawn));
+
+    // Restore missing objects before the native squad lookup by name. Do not
+    // admit future waves or another fight in the same room to life replication.
+    internal static void PrepareArenaStandby(WorldEvent definition)
+    {
+        if (!IsRoomSyncActive || _reopeningSpawn != null)
+            return;
+        foreach (var pair in ArenaPoints)
+        {
+            var spawn = pair.Value;
+            if (spawn != null && spawn.isActiveAndEnabled && spawn.SpawnedEnemy == null &&
+                !IsEncounterEnemyDefeated(pair.Key) && WorldEventSync.ArenaFor(spawn) == definition)
+                ReopenMissingRoomSpawn(spawn, prepareStandby: true);
+        }
+    }
+
+    // EnableStandByEnemies only activates pre-existing objects. Recover a missing
+    // standby actor through its own spawn point before the native iterator runs.
+    internal static void PrepareArenaEnemy(EnemySpawnPoint spawn, string key = null)
+    {
+        if (!CanSyncEncounters || !IsManagedArenaPoint(spawn) || !spawn.isActiveAndEnabled)
+            return;
+        key ??= SpawnKey(spawn);
+        ArenaPoints[key] = spawn;
+        bool first = AdmittedArenaPoints.Add(spawn);
+        var actor = spawn.SpawnedEnemy;
+        if (_reopeningSpawn == null && !IsEncounterEnemyDefeated(key) &&
+            (actor == null || (actor.Dead && RoomLife.TryGetValue(key, out float life) && life > 0f &&
+                !EnemyExecutionSync.OwnsTarget(actor) && !EnemyDeathVisuals.IsPresenting(actor) &&
+                !EnemyExecutionSync.HasPrompt(actor))))
+            ReopenMissingRoomSpawn(spawn, prepareStandby: true);
+        RegisterSpawn(spawn);
+#if COOP_DEBUG_TOOLS
+        if (first)
+        {
+            string tag = WorldEvent.Find(Room, "confessor") != null ? "CoopConfessor" : "CoopTrapArena";
+            ModLog.Info($"[{tag}] room={Room} version={_roomVersion} executor={IsEncounterExecutor} key={key} point={spawn.name} wave={spawn.EntityName} actor={spawn.SpawnedEnemy != null} defeated={IsEncounterEnemyDefeated(key)}");
+        }
+#endif
+    }
+
+    // Independent of local PlayMaker progress. Only call for a validated event
+    // from the current executor, never for an arbitrary key supplied by a peer.
+    private static void ResolveArenaEnemy(string key)
+    {
+        // During a handoff the incoming executor also consumes the room snapshot
+        // before _roomReady turns on local AI.
+        if (!Executor && ArenaPoints.TryGetValue(key, out var point) &&
+            !IsEncounterEnemyDefeated(key) && !WorldEventSync.ArenaFinished(point))
+            PrepareArenaEnemy(point, key);
+    }
 
     internal static void RegisterSpawn(EnemySpawnPoint spawn, bool newlyCreated = false)
     {
@@ -505,10 +627,15 @@ internal static class EnemySync
                 Replicas.Remove(previous);
             }
         }
+        MissingSpawns.Remove(key);
         Enemies[key] = enemy;
         Keys[enemy] = key;
         if (spawn != null)
+        {
             Spawners[key] = spawn;
+            if (Room == WorldEvent.CounterRoom)
+                WorldEventSync.RegisterCounterActor(spawn);
+        }
         if (newlyCreated)
         {
             NewRoomSpawns.Add(enemy);
@@ -884,6 +1011,7 @@ internal static class EnemySync
         _roomVersion = version;
         if (_authority != sender) BossReadiness.ClearSpecial();
         _authority = sender;
+        MissingSpawns.Clear();
         _roomReady = false;
         _snapshotReceived = false;
         _resetRoom |= reset;
@@ -989,25 +1117,32 @@ internal static class EnemySync
 
     private static void ReopenMissingRoomSpawns()
     {
+        ArenaPoints.Clear();
         foreach (var spawn in Object.FindObjectsOfType<EnemySpawnPoint>())
+        {
+            if (IsManagedArenaPoint(spawn))
+                ArenaPoints[SpawnKey(spawn)] = spawn;
             ReopenMissingRoomSpawn(spawn);
+        }
     }
 
-    private static void ReopenMissingRoomSpawn(EnemySpawnPoint spawn)
+    private static void ReopenMissingRoomSpawn(EnemySpawnPoint spawn, bool prepareStandby = false)
     {
-        if (!IsRoomSpawn(spawn))
+        if (!IsRoomSpawn(spawn) && !(prepareStandby && IsManagedArenaPoint(spawn)))
             return;
 
         var enemy = spawn.SpawnedEnemy;
         if (enemy != null && (!enemy.Dead || Main.Multiplayer.BossSyncManager.IsCurrentBoss(enemy)))
             return;
         string key = SpawnKey(spawn);
+        if (IsOrdinarySpawn(spawn))
+            MissingSpawns[key] = spawn;
         bool hasSharedLife = RoomLife.TryGetValue(key, out float life);
-        if (!hasSharedLife && IsScriptedWaveSpawn(spawn))
+        if (!hasSharedLife && !prepareStandby && IsScriptedWaveSpawn(spawn))
             return;
         if (hasSharedLife && life <= 0f)
             return;
-        if (!hasSharedLife && (spawn.Consumed || enemy != null) && !ConsumedInSession.Contains(key))
+        if (!hasSharedLife && !prepareStandby && (spawn.Consumed || enemy != null) && !ConsumedInSession.Contains(key))
             return;
 
         if (spawn.HasEnemySpawned)
@@ -1084,7 +1219,7 @@ internal static class EnemySync
                 continue;
             bool sharedDeath = RoomLife.TryGetValue(key, out float life) && life <= 0f;
             if (!enemy.Dead && !sharedDeath && !HiddenEnemies.Contains(enemy) && !EnemyDeathVisuals.IsPresenting(enemy) &&
-                !WorldEventSync.IsUnfinishedWaveSpawn(spawn))
+                !WorldEventSync.IsUnfinishedWaveSpawn(spawn) && !AdmittedArenaPoints.Contains(spawn))
                 continue;
             // Dispose the actor so its spawner can rebuild it for the next attempt.
             if (spawn.HasEnemySpawned)
@@ -1263,14 +1398,33 @@ internal static class EnemySync
             !InteractableSoundSync.TryNumber(parts[3], out float amount) || amount < 0f)
             return;
 
+        string missingKey = null;
         if (!Executor && sender == _authority && parts[1] == "life")
         {
             RoomLife[parts[2]] = amount;
             ConfirmedEnemies.Add(parts[2]);
+            if (amount > 0f && (!Enemies.TryGetValue(parts[2], out var current) || current == null || current.Dead))
+            {
+                if (ArenaPoints.ContainsKey(parts[2]))
+                    ResolveArenaEnemy(parts[2]);
+                else if (!IsEncounterExecutor)
+                {
+                    if (!MissingSpawns.TryGetValue(parts[2], out var point) || point == null)
+                        Spawners.TryGetValue(parts[2], out point);
+                    if (point != null && point.isActiveAndEnabled)
+                        RecoverMissingSpawn(parts[2], point);
+                    else
+                        missingKey = parts[2];
+                }
+            }
         }
         if (!Enemies.TryGetValue(parts[2], out var enemy) || enemy == null)
         {
-            RefreshEnemies();
+            // A death may arrive before this PC reaches the wave. Keep it in
+            // RoomLife for the native death checks without scanning the scene.
+            if (ArenaPoints.ContainsKey(parts[2]))
+                return;
+            RefreshEnemies(missingKey);
             if (!Enemies.TryGetValue(parts[2], out enemy) || enemy == null)
                 return;
         }
@@ -1333,9 +1487,13 @@ internal static class EnemySync
                 if (GuestLife.ContainsKey(enemy))
                 {
                     RemotePositions.Remove(enemy);
-                    if (Replicas.TryGetValue(enemy, out var replica))
-                        ClearReplicaMotion(replica);
                     PauseGuestEnemy(enemy);
+                    if (Replicas.TryGetValue(enemy, out var replica))
+                    {
+                        ClearReplicaMotion(replica);
+                        if (replica.GhostHurtbox != null)
+                            replica.GhostHurtbox.enabled = false;
+                    }
                     EnemyDeathVisuals.TrackReplica(enemy);
                 }
                 else
@@ -1351,8 +1509,14 @@ internal static class EnemySync
                 GuestLife.Add(enemy, EnemyScaling.Capture(enemy));
             EnemyDeathVisuals.EndReplica(enemy);
             EnemyScaling.SetLife(enemy, amount);
-            if (HiddenEnemies.Remove(enemy))
+            if (HiddenEnemies.Remove(enemy) || (enemy is WallEnemy && !enemy.gameObject.activeSelf &&
+                Keys.TryGetValue(enemy, out string key) && Spawners.TryGetValue(key, out var spawn) &&
+                IsOrdinarySpawn(spawn)))
                 enemy.gameObject.SetActive(true);
+            if (enemy is WallEnemy && Replicas.TryGetValue(enemy, out var alcove))
+                EnsureAlcoveVisible(alcove);
+            if (enemy is BellCarrier && Replicas.TryGetValue(enemy, out var carrier))
+                EnsureCarrierVisible(carrier);
         }
     }
 
@@ -1360,9 +1524,23 @@ internal static class EnemySync
     {
         if (enemy != null)
         {
-            HiddenEnemies.Add(enemy);
+            if (HiddenEnemies.Add(enemy) && Keys.TryGetValue(enemy, out var key) &&
+                Spawners.TryGetValue(key, out var spawn) && spawn != null &&
+                !spawn.SpawnOnArena && !spawn.SpawnEnabledEnemy &&
+                (RiposteSpawns.Contains(spawn) || AdmittedArenaPoints.Contains(spawn) || IsProximityStandby(spawn)))
+                HiddenStandbyPoints.Add(spawn);
             EnemyShadowVisibility.Hide(enemy);
             enemy.gameObject.SetActive(false);
+            // WallEnemyDeathBehaviour destroys the native actor on animation exit.
+            // A hidden replica is only deactivated, so WallEnemy.OnDestroy cannot release
+            // its climbable surface here. Only release the wall captured by this actor.
+            if (enemy is WallEnemy alcove && alcove.ClimbableWall != null && !alcove.ClimbableWall.activeSelf)
+            {
+                alcove.ClimbableWall.SetActive(true);
+#if COOP_DEBUG_TOOLS
+                ModLog.Info($"[CoopEnemyVisibility] room={Room} alcove={enemy.name} released={alcove.ClimbableWall.name}");
+#endif
+            }
         }
         EnemyDeathVisuals.EndReplica(enemy);
     }
@@ -1393,6 +1571,8 @@ internal static class EnemySync
             enemy.GetComponentInChildren<DamageEffect.DamageEffectScript>()?.Blink(0.15f, 0.05f);
     }
 
+    private static readonly int CarrierHiddenClip = Animator.StringToHash("bellcarrier_hidden_in_bell_anim");
+    private static readonly int CarrierRunning = Animator.StringToHash("Base Layer.Movement.Running");
     private static readonly Dictionary<string, SentPose> LastSent = new();
     private struct SentPose
     {
@@ -1514,12 +1694,36 @@ internal static class EnemySync
         // Only seed each actor with the newest frame received during loading or a packet burst.
         foreach (var motion in PendingMotions)
         {
-            if (!Enemies.TryGetValue(motion.Key, out var enemy) || enemy == null ||
-                (Time.frameCount < _initializeSpawnsAfterFrame && NewRoomSpawns.Contains(enemy)))
+            if (ArenaPoints.Count != 0 && ArenaPoints.TryGetValue(motion.Key, out var arenaPoint) &&
+                (IsEncounterEnemyDefeated(motion.Key) || WorldEventSync.ArenaFinished(arenaPoint)))
+            {
+                AppliedMotions.Add(motion.Key);
+                continue;
+            }
+            if (!Enemies.TryGetValue(motion.Key, out var enemy) || enemy == null)
+            {
+                ResolveArenaEnemy(motion.Key);
+                if (!Enemies.TryGetValue(motion.Key, out enemy) || enemy == null)
+                    continue;
+            }
+            if (Time.frameCount < _initializeSpawnsAfterFrame && NewRoomSpawns.Contains(enemy))
                 continue;
             if (!enemy.gameObject.activeSelf && !enemy.Dead && !HiddenEnemies.Contains(enemy) &&
-                !EnemyDeathVisuals.IsPresenting(enemy) && Spawners.TryGetValue(motion.Key, out var spawn) && spawn != null && IsScriptedWaveSpawn(spawn))
-                enemy.gameObject.SetActive(true);
+                !EnemyDeathVisuals.IsPresenting(enemy) && !EnemyExecutionSync.OwnsTarget(enemy) &&
+                Spawners.TryGetValue(motion.Key, out var spawn) && spawn != null)
+            {
+                if (IsScriptedWaveSpawn(spawn))
+                    enemy.gameObject.SetActive(true);
+                else if (IsOrdinarySpawn(spawn) && motion.Value.Parts[9].Length != 0 &&
+                    motion.Value.Parts[9] != EnemyExecutionSync.Marker)
+                {
+                    // Keep the newest pose if it arrived before the life message.
+                    if (!RoomLife.TryGetValue(motion.Key, out float life))
+                        continue;
+                    if (life > 0f)
+                        enemy.gameObject.SetActive(true);
+                }
+            }
             ApplyMotion(enemy, motion.Value);
             AppliedMotions.Add(motion.Key);
         }
@@ -1662,6 +1866,10 @@ internal static class EnemySync
         var renderer = replica.Renderer;
         var sprite = renderer != null && pose.Sprite.Length != 0 && pose.Sprite != "*"
             ? EnemyDeathVisuals.ResolveSprite(pose.Sprite) : null;
+        // The sprite index can lag behind a newly loaded prefab. Only sample a
+        // visible frame from the matching local controller, never a hidden pose.
+        if (sprite == null && renderer != null && pose.Sprite.Length != 0 && pose.ClipKey != 0)
+            sprite = replica.Clip.SampleLocal(replica.Animator, pose.ClipKey, pose.Phase);
         // The rendered frame and displacement already came from the same executor sample.
         replica.UsesReceivedSprite = sprite != null;
         bool native = replica.Clip.Anchor(sprite, pose.ClipKey, pose.Phase, pose.Rate, pose.Time);
@@ -1681,6 +1889,30 @@ internal static class EnemySync
         renderer.flipY = pose.FlipY;
         renderer.enabled = pose.Sprite.Length != 0;
         SetSpriteAlpha(renderer, pose.Alpha / 255f);
+        // Replica playback skips BellGhost.OnUpdate and GhostKnight's fade
+        // callbacks. Both native paths enable the receiving collider above 0.5.
+        if (replica.GhostHurtbox != null)
+        {
+            bool vulnerable = renderer.enabled && renderer.sprite != null && pose.Alpha > 127;
+            if (replica.GhostHurtbox.enabled != vulnerable)
+                replica.GhostHurtbox.enabled = vulnerable;
+        }
+        if (replica.Alcove != null)
+            EnsureAlcoveVisible(replica);
+        if (replica.Carrier != null)
+        {
+            EnsureCarrierVisible(replica);
+            // A received sprite skips BellCarrierRunningBehaviour. Use the same
+            // collider calls as its native enter/exit, without starting local AI.
+            var barrier = replica.Carrier.BodyBarrier;
+            if (barrier != null && barrier.BossBodyBarrierCollider != null && pose.StateHash != 0)
+            {
+                if (pose.StateHash == CarrierRunning)
+                    barrier.DisableCollider();
+                else
+                    barrier.EnableCollider();
+            }
+        }
         if (pose.HasSpriteTransform && replica.Root != null && renderer.transform != replica.Root)
         {
             var visual = renderer.transform;
@@ -1688,6 +1920,48 @@ internal static class EnemySync
             visual.rotation = replica.Root.rotation * Quaternion.Euler(0f, 0f, pose.SpriteAngle);
             visual.localScale = pose.SpriteScale;
         }
+    }
+
+    private static void EnsureCarrierVisible(Replica replica)
+    {
+        var renderer = replica.Renderer;
+        if (renderer == null || replica.Carrier == null || replica.Carrier.Dead ||
+            !replica.Carrier.gameObject.activeInHierarchy || EnemyDeathVisuals.IsPresenting(replica.Carrier) ||
+            IsEncounterEnemyDefeated(replica.Carrier))
+            return;
+        // Unlike the turret's empty Default state, BellHidden shows the bell.
+        if (renderer.sprite == null)
+            renderer.sprite = replica.Clip.SampleLocal(replica.Animator, CarrierHiddenClip, 0f);
+        if (renderer.sprite != null && !renderer.enabled)
+            renderer.enabled = true;
+    }
+
+    // EN11 and EV15 are solid wall fixtures. A blank motion sample must not
+    // hide an active obstacle. Death uses the separate death-frame playback.
+    private static void EnsureAlcoveVisible(Replica replica)
+    {
+        var alcove = replica.Alcove;
+        var renderer = replica.Renderer;
+        if (alcove == null || renderer == null || alcove.Dead || !alcove.gameObject.activeInHierarchy ||
+            HiddenEnemies.Contains(alcove) || EnemyDeathVisuals.IsPresenting(alcove) ||
+            IsEncounterEnemyDefeated(alcove))
+            return;
+        if (renderer.enabled && renderer.sprite != null && renderer.color.a > 0.01f)
+            return;
+        if (renderer.sprite == null)
+            renderer.sprite = replica.OriginalSprite;
+        if (renderer.sprite == null)
+            return;
+#if COOP_DEBUG_TOOLS
+        if (!replica.LoggedAlcoveRepair)
+        {
+            replica.LoggedAlcoveRepair = true;
+            ModLog.Info($"[CoopEnemyVisibility] room={Room} alcove={alcove.name} pose={replica.PresentedOrder} restored={renderer.sprite.name}");
+        }
+#endif
+        renderer.enabled = true;
+        if (renderer.color.a <= 0.01f)
+            SetSpriteAlpha(renderer, 1f);
     }
 
     private static void SetSpriteAlpha(SpriteRenderer renderer, float alpha)
@@ -1746,9 +2020,17 @@ internal static class EnemySync
         if (Replicas.ContainsKey(enemy))
             return;
         var renderer = enemy.SpriteRenderer;
+        var ghostHurtbox = enemy is Gameplay.GameControllers.Enemies.BellGhost.BellGhost ||
+            enemy is Gameplay.GameControllers.Enemies.GhostKnight.GhostKnight
+            ? enemy.EntityDamageArea?.DamageAreaCollider : null;
         var replica = new Replica
         {
             Renderer = renderer,
+            GhostHurtbox = ghostHurtbox,
+            OriginalGhostHurtbox = ghostHurtbox != null && ghostHurtbox.enabled,
+            Alcove = enemy as WallEnemy,
+            Carrier = enemy as BellCarrier,
+            OriginalCarrierBlock = enemy is BellCarrier carrier && carrier.BodyBarrier?.BossBodyBarrierCollider?.enabled == true,
             OriginalSprite = renderer != null ? renderer.sprite : null,
             OriginalVisibility = renderer != null && renderer.enabled,
             OriginalAlpha = renderer != null ? renderer.color.a : 1f,
@@ -1774,9 +2056,15 @@ internal static class EnemySync
                 replica.Trees.Add(tree);
             }
         foreach (var part in enemy.GetComponentsInChildren<Behaviour>(true))
+        {
+            // A late CreateEnemy runs before Start. Let the native sensor subscribe
+            // before pausing AI so OnDestroy and a later handoff both have a sensor.
+            if (part is WallEnemyBehaviour wallAI && wallAI.CollisionSensor == null)
+                continue;
             if (part is Animator || part is EnemyBehaviour || part is StateMachine ||
                 part is EnemyAnimatorInyector || part is MotionLerper || part == enemy.Controller)
                 Pause(part);
+        }
         foreach (var area in enemy.GetComponentsInChildren<AttackArea>(true))
             if (area.WeaponCollider != enemy.EntityDamageArea?.DamageAreaCollider)
                 Pause(area.WeaponCollider);
@@ -1802,8 +2090,55 @@ internal static class EnemySync
         }
     }
 
+    // These OnStart implementations explicitly enable AI after Awake. A late
+    // CreateEnemy can have been registered and paused in that interval.
+    [HarmonyPatch]
+    private static class PauseLateAi
+    {
+        private static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            yield return AccessTools.DeclaredMethod(typeof(BellCarrier), "OnStart");
+            yield return AccessTools.DeclaredMethod(typeof(Gameplay.GameControllers.Enemies.RangedBoomerang.RangedBoomerang), "OnStart");
+        }
+
+        private static void Postfix(Enemy __instance)
+        {
+            if (!Replicas.TryGetValue(__instance, out var replica))
+                return;
+            var ai = __instance.GetComponentInChildren<EnemyBehaviour>(true);
+            if (ai == null || !ai.enabled)
+                return;
+            if (!replica.Paused.Contains(ai))
+                replica.Paused.Add(ai);
+            ai.enabled = false;
+        }
+    }
+
+    [HarmonyPatch(typeof(WallEnemyBehaviour), nameof(WallEnemyBehaviour.OnStart))]
+    private static class PauseNewAlcove
+    {
+        private static void Postfix(WallEnemyBehaviour __instance)
+        {
+            var enemy = __instance.GetComponent<WallEnemy>();
+            if (enemy == null || !__instance.enabled || !Replicas.TryGetValue(enemy, out var replica))
+                return;
+            replica.Paused.Add(__instance);
+            __instance.enabled = false;
+        }
+    }
+
     private static void RestoreReplica(Replica replica)
     {
+        if (replica.GhostHurtbox != null)
+            replica.GhostHurtbox.enabled = replica.OriginalGhostHurtbox;
+        if (replica.Carrier != null && replica.Carrier.BodyBarrier != null &&
+            replica.Carrier.BodyBarrier.BossBodyBarrierCollider != null)
+        {
+            if (replica.OriginalCarrierBlock)
+                replica.Carrier.BodyBarrier.EnableCollider();
+            else
+                replica.Carrier.BodyBarrier.DisableCollider();
+        }
         if (replica.Renderer != null)
         {
             replica.Renderer.sprite = replica.OriginalSprite;
@@ -1893,7 +2228,13 @@ internal static class EnemySync
             return;
 
         if (!Enemies.TryGetValue(key, out var enemy) || enemy == null)
-            return;
+        {
+            if (sender != _authority || Executor)
+                return;
+            ResolveArenaEnemy(key);
+            if (!Enemies.TryGetValue(key, out enemy) || enemy == null)
+                return;
+        }
 
         if (Executor)
         {

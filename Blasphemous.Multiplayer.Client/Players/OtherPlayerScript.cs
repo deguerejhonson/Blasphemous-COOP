@@ -3,7 +3,6 @@ using Blasphemous.Multiplayer.Client.Audio;
 using Blasphemous.Multiplayer.Client.Data;
 using Blasphemous.Multiplayer.Client.PvP.Models;
 using Framework.Managers;
-using Gameplay.GameControllers.Effects.Entity;
 using Gameplay.GameControllers.Entities;
 using System.Linq;
 using Tools.Level.Interactables;
@@ -90,16 +89,10 @@ namespace Blasphemous.Multiplayer.Client.Players
                 body.layer = nativeRenderer.gameObject.layer;
                 CharacterRenderer.sortingLayerID = nativeRenderer.sortingLayerID;
                 CharacterRenderer.sortingOrder = nativeRenderer.sortingOrder;
-                if (material != null && material.HasProperty("_ColorizeStrength") &&
-                    nativeRenderer.GetComponent<MasterShaderEffects>()?.applyLevelEffects == true)
-                {
-                    var shader = body.AddComponent<MasterShaderEffects>();
-                    shader.applyLevelEffects = false;
-                    Core.Logic.CurrentLevelConfig?.ApplyLevelColorEffects(shader);
-                }
             }
             else
                 CharacterRenderer.sortingLayerName = "Player";
+            RefreshLevelColor();
             CharacterRenderer.enabled = false;
 
             // Animation
@@ -376,6 +369,13 @@ namespace Blasphemous.Multiplayer.Client.Players
                 materialBeforeBeam.SetTexture("_PaletteTex", playerStatus.SkinTexture);
         }
 
+        internal void RefreshLevelColor()
+        {
+            // A beam temporarily replaces the body material. Restore the room tint when it ends.
+            if (beamTint == null && bodyMaterial != null && CharacterRenderer != null)
+                PenitentSkillVisualSync.ApplyLevelColor(CharacterRenderer);
+        }
+
         internal void SetBeamTint(Material template)
         {
             if (template == null)
@@ -386,6 +386,7 @@ namespace Blasphemous.Multiplayer.Client.Players
                     Destroy(beamTint);
                     beamTint = null;
                     materialBeforeBeam = null;
+                    RefreshLevelColor();
                 }
                 return;
             }
@@ -568,8 +569,13 @@ namespace Blasphemous.Multiplayer.Client.Players
                 if (CharacterAnim != null && CharacterAnim.speed == 0f && !(ladderClimbing && ladderPaused))
                     CharacterAnim.speed = speedBeforeHitPause;
             }
+            if (playerDead)
+                return;
             AnimatorStateInfo state = CharacterAnim.GetCurrentAnimatorStateInfo(0);
-            if (!playerDead && state.normalizedTime >= 0.95f && (state.IsName("Death") || state.IsName("Death Spike") || state.IsName("Death Fall") || state.IsName("Grounding Over")))
+            // A living Penitent must finish Grounding Over to transition into penitent_getting_up.
+            if (state.normalizedTime >= 0.95f &&
+                (state.IsName("Death") || state.IsName("Death Spike") || state.IsName("Death Fall") ||
+                 (state.IsName("Grounding Over") && IsDead)))
                 SetDeathStatus(true);
         }
 

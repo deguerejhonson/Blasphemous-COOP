@@ -12,6 +12,8 @@ public sealed class WorldEvent
     public const byte Resumed = 2;
     public const byte Finished = 3;
 
+    public const string CounterRoom = "D01BZ01S01";
+
     private static readonly WorldEvent[] Events =
     {
         new("D01Z04S07", "chest", "ChestAmbush", "ChestAmbushCombat",
@@ -41,6 +43,7 @@ public sealed class WorldEvent
             "Wait for player", "Close Gates", "Combat is over", "D06Z01S20_CombatCompleted"),
         new("D06Z01S21", "roof", "CombatChallenge", "Combat arena",
             "Wait for player", "Close Gates", "Set flag and wait", "D06Z01S21_CombatCompleted", openGates: "Open gates"),
+        CounterStage(1), CounterStage(2), CounterStage(3), CounterStage(4), CounterStage(5),
         Confessor("D19Z01S01"),
         Confessor("D19Z01S02"),
         Confessor("D19Z01S03"),
@@ -63,6 +66,7 @@ public sealed class WorldEvent
     public string ResumeFlag { get; }
     public string Anchor { get; }
     public string Quiet { get; }
+    public string CounterExitGate { get; }
     public bool IsBell => Id == "bell";
     public bool IsElevator => Id == "elevator";
     public bool IsConfessor => Id == "confessor";
@@ -70,7 +74,7 @@ public sealed class WorldEvent
 
     private WorldEvent(string room, string id, string objectName, string machine, string wait, string start, string end,
         string flag, string openGates = null, string resume = null, string resumeFlag = null, string anchor = null,
-        string quiet = null)
+        string quiet = null, string counterExitGate = null)
     {
         Room = room;
         Id = id;
@@ -85,7 +89,14 @@ public sealed class WorldEvent
         ResumeFlag = resumeFlag;
         Anchor = anchor;
         Quiet = quiet;
+        CounterExitGate = counterExitGate;
     }
+
+    // Each entrance has its own trigger. A separate DeadCount FSM opens the
+    // even-numbered exits and owns all kill thresholds and camera events.
+    private static WorldEvent CounterStage(int stage) =>
+        new(CounterRoom, "stage" + stage, "TRIGGER_Challenge" + stage, "StartCombat" + stage,
+            "Player enters the arena", "Close Gate", null, null, counterExitGate: "Gate" + (2 * stage));
 
     private static WorldEvent Confessor(string room, string end = "Check if Penitent is alive", string quiet = null) =>
         new(room, "confessor", "Arena_ConfessorArenaLogic", "Arena Logic",

@@ -1,6 +1,10 @@
 
 using Blasphemous.Multiplayer.Client.Players;
 using Gameplay.GameControllers.Entities;
+using Gameplay.GameControllers.Enemies.BellCarrier;
+using Gameplay.GameControllers.Enemies.HomingTurret;
+using Gameplay.GameControllers.Bosses.PietyMonster.Animation;
+using HarmonyLib;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -12,6 +16,8 @@ namespace Blasphemous.Multiplayer.Client;
 internal static class EnemyDeathVisuals
 {
     private const float Duration = 5f;
+    private static readonly System.Reflection.MethodInfo DisableTurretBarrier =
+        AccessTools.DeclaredMethod(typeof(HomingTurret), "DisableEnemyBarrier");
 
     private sealed class Playback
     {
@@ -21,6 +27,9 @@ internal static class EnemyDeathVisuals
         internal SpriteRenderer Renderer;
         internal Sprite OriginalSprite;
         internal bool RendererWasEnabled;
+        internal EnemyBarrier DashBarrier;
+        internal GameObject TurretBarrier;
+        internal BossBodyBarrier CarrierBarrier;
     }
 
     private static readonly Dictionary<string, Enemy> DyingEnemies = new();
@@ -39,8 +48,35 @@ internal static class EnemyDeathVisuals
 
     internal static void TrackReplica(Enemy enemy)
     {
-        if (!ReplicaDeaths.ContainsKey(enemy))
-            ReplicaDeaths.Add(enemy, new Playback { Deadline = Time.unscaledTime + Duration + 0.5f });
+        if (ReplicaDeaths.ContainsKey(enemy))
+            return;
+        var playback = new Playback { Deadline = Time.unscaledTime + Duration + 0.5f };
+        ReplicaDeaths.Add(enemy, playback);
+
+        // Remote death frames do not raise the native OnDeath callbacks. Release
+        // contact now, not at the last frame or the death playback timeout.
+        if (enemy is BellCarrier carrier && carrier.BodyBarrier != null &&
+            carrier.BodyBarrier.BossBodyBarrierCollider?.enabled == true)
+        {
+            playback.CarrierBarrier = carrier.BodyBarrier;
+            playback.CarrierBarrier.DisableCollider();
+        }
+
+        var barrier = enemy.GetComponentInChildren<EnemyBarrier>();
+        if (barrier == null || barrier.EntityOwner != enemy)
+            return;
+        if (enemy is HomingTurret && DisableTurretBarrier != null)
+        {
+            // Only the turret has a dedicated child. Other barriers share the
+            // sprite and damage area, so disable just the dash behaviour there.
+            playback.TurretBarrier = barrier.gameObject;
+            DisableTurretBarrier.Invoke(enemy, null);
+        }
+        else if (barrier.enabled)
+        {
+            playback.DashBarrier = barrier;
+            barrier.enabled = false;
+        }
     }
 
     internal static void SendFrames()
@@ -129,6 +165,12 @@ internal static class EnemyDeathVisuals
 
     private static void Restore(Playback playback)
     {
+        if (playback.DashBarrier != null)
+            playback.DashBarrier.enabled = true;
+        if (playback.TurretBarrier != null)
+            playback.TurretBarrier.SetActive(true);
+        if (playback.CarrierBarrier != null && playback.CarrierBarrier.BossBodyBarrierCollider != null)
+            playback.CarrierBarrier.EnableCollider();
         if (playback.Renderer != null)
         {
             playback.Renderer.sprite = playback.OriginalSprite;

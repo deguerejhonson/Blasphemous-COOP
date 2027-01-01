@@ -4,7 +4,7 @@ name: Build
 
 on:
   push:
-    tags: [ "**" ]
+    tags-ignore: [ "v2.8.72" ]
 
 permissions:
   contents: write

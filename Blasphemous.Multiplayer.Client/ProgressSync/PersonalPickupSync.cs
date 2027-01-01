@@ -12,16 +12,17 @@ using InventoryData = Framework.Managers.InventoryManager.InventoryPersistenceDa
 using ItemType = Framework.Managers.InventoryManager.ItemType;
 using NativeData = Framework.Managers.PersistentManager.PersistentData;
 using NativeSnapshot = Framework.Managers.PersistentManager.SnapShot;
+using Chest = Tools.Level.Interactables.Chest;
 using ScenePickup = global::CollectibleItem;
 using Object = UnityEngine.Object;
 
 namespace Blasphemous.Multiplayer.Client.ProgressSync;
 
 [HarmonyPatch]
-internal static class PersonalPickupSync
+internal static partial class PersonalPickupSync
 {
     // Native inventory assets share a display name but use a different item ID for each vessel.
-    private static readonly string[] VesselIds = { "QI41", "QI45", "QI46", "QI47", "QI48", "QI49", "QI50", "QI51" };
+    internal static readonly string[] VesselIds = { "QI41", "QI45", "QI46", "QI47", "QI48", "QI49", "QI50", "QI51" };
     private static readonly HashSet<string> VesselItems = new(VesselIds, StringComparer.OrdinalIgnoreCase);
     private static readonly string[] VesselFlags = VesselIds.Select(id => id + "_USED")
         .Concat(new[] { "QI49_BOUGHT_AT_CANDELARIA" }).ToArray();
@@ -29,26 +30,37 @@ internal static class PersonalPickupSync
     private static readonly Dictionary<string, HashSet<string>> VisitedPickupSources = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, Dictionary<string, NativeData>> ConsumedPickupSources = new();
 
+    internal static readonly HashSet<string> KnotIds = new(StringComparer.OrdinalIgnoreCase)
+        { "QI44", "QI52", "QI53", "QI54", "QI55", "QI56" };
+    private static readonly Dictionary<string, string> UpgradeSources = new(StringComparer.Ordinal);
+    private static InventoryData _personalInventory;
+
     internal static void ClearPickupSources()
     {
         VisitedPickupSources.Clear();
         ConsumedPickupSources.Clear();
+        UpgradeSources.Clear();
+        _personalInventory = null;
+        ResetExchanges();
     }
 
-    private static readonly string[] QuicksilverIds = { "QI101", "QI102", "QI103", "QI104", "QI105" };
-    private static readonly string[] PersonalUpgradeItems = QuicksilverIds
-        .Concat(new[] { "QI44", "QI52", "QI53", "QI54", "QI55", "QI56",
-            "QI31", "QI32", "QI33", "QI34", "QI35", "QI79", "QI80", "QI81" }).ToArray();
-    private static readonly HashSet<string> UpgradeItems = new(PersonalUpgradeItems, StringComparer.OrdinalIgnoreCase);
+    internal static readonly HashSet<string> QuicksilverIds = new(StringComparer.OrdinalIgnoreCase)
+        { "QI101", "QI102", "QI103", "QI104", "QI105" };
+    private static readonly string[] ThornStages = { "QI31", "QI32", "QI33", "QI34", "QI35", "QI79", "QI80", "QI81" };
+    private static readonly string[] RedWax = { "RB17", "RB18", "RB19" };
+    private static readonly string[] BlueWax = { "RB24", "RB25", "RB26" };
+    private static readonly string[] GuiltBeads = { "RB38", "RB39", "RB40", "RB41" };
+    private static readonly string[][] BeadStages = { RedWax, BlueWax, GuiltBeads };
+    private static readonly HashSet<string> UpgradeItems = new(QuicksilverIds.Concat(ThornStages).Concat(KnotIds), StringComparer.OrdinalIgnoreCase);
+    // Flask count, healing and bead slots are committed with the corresponding exchange.
     private static readonly EntityStats.StatsTypes[] PersonalStatUpgrades =
     {
-        EntityStats.StatsTypes.Flask, EntityStats.StatsTypes.FlaskHealth, EntityStats.StatsTypes.Life,
-        EntityStats.StatsTypes.Fervour, EntityStats.StatsTypes.BeadSlots, EntityStats.StatsTypes.MeaCulpa,
-        EntityStats.StatsTypes.Strength
+        EntityStats.StatsTypes.Life, EntityStats.StatsTypes.Fervour,
+        EntityStats.StatsTypes.MeaCulpa, EntityStats.StatsTypes.Strength
     };
     private static readonly string[] PersonalNpcFlagPrefixes =
     {
-        "NACIMIENTO_", "CANDELARIA_", "JAILED_", "DAGGER_ENCOUNTER_", "BAPTISMAL_"
+        "NACIMIENTO_", "CANDELARIA_", "JAILED_"
     };
 
     internal static bool IsPersonalQuestItem(string id) => IsVessel(id) || UpgradeItems.Contains(id);
@@ -57,7 +69,14 @@ internal static class PersonalPickupSync
     internal static bool IsVesselFlag(string flag) => PersonalFlags.Contains(flag) || IsPersonalNpcFlag(flag);
 
     internal static bool IsPersonalQuestSceneFlag(string flag) =>
-        flag != null && (flag.Equals("DEOSGRACIAS_CUTSCENE_PLAYED", StringComparison.OrdinalIgnoreCase) ||
+        flag != null && (PersonalFlags.Contains(flag) || ChaliceFlags.Contains(flag) ||
+            flag.Equals("REDENTO_QI54_USED", StringComparison.OrdinalIgnoreCase) ||
+            flag.StartsWith("CANDLE_RED_", StringComparison.OrdinalIgnoreCase) ||
+            flag.StartsWith("CANDLE_BLUE_", StringComparison.OrdinalIgnoreCase) ||
+            flag.StartsWith("BAPTISMAL_", StringComparison.OrdinalIgnoreCase) ||
+            flag.StartsWith("DAGGER_ENCOUNTER_", StringComparison.OrdinalIgnoreCase) ||
+            flag.StartsWith("NACIMIENTO_OFFERING_", StringComparison.OrdinalIgnoreCase) ||
+            flag.Equals("DEOSGRACIAS_CUTSCENE_PLAYED", StringComparison.OrdinalIgnoreCase) ||
             flag.Equals("DAGGER_CUTSCENE_FINISHED", StringComparison.OrdinalIgnoreCase) ||
             flag.Equals("MEACULPA_CUTSCENE_PLAYED", StringComparison.OrdinalIgnoreCase) ||
             flag.StartsWith("SWORD_UPGRADED_MC", StringComparison.OrdinalIgnoreCase) ||
@@ -69,7 +88,6 @@ internal static class PersonalPickupSync
     private static bool IsPersonalNpcFlag(string flag) =>
         flag != null && (IsPersonalQuestSceneFlag(flag) ||
             PersonalNpcFlagPrefixes.Any(prefix => flag.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) ||
-            flag.Equals("REDENTO_QI54_USED", StringComparison.OrdinalIgnoreCase) ||
             (flag.StartsWith("RB", StringComparison.OrdinalIgnoreCase) &&
              flag.EndsWith("_BOUGHT_AT_CANDELARIA", StringComparison.OrdinalIgnoreCase)));
 
@@ -88,9 +106,13 @@ internal static class PersonalPickupSync
             CopyPersonalFlag(personalFlags?.flagsPreserve, hostFlags?.flagsPreserve, flag);
         }
 
-        var personalItems = personalQuestItems.Where(id => IsPersonalQuestItem(id) && !FlagSet(personalFlags?.flags, id + "_USED"))
-            .Distinct(StringComparer.OrdinalIgnoreCase);
-        return hostQuestItems.Where(id => !IsPersonalQuestItem(id)).Concat(personalItems).ToArray();
+        var personalItems = personalQuestItems.Where(id => IsPersonalQuestItem(id) &&
+            (!IsVessel(id) || !FlagSet(personalFlags?.flags, id + "_USED")))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        KeepHighestStage(personalItems, ThornStages);
+        EarnedItems.UnionWith(personalItems);
+        PrepareGuestChalice(personalFlags, hostFlags, personalQuestItems, personalItems);
+        return hostQuestItems.Where(id => !IsPersonalQuestItem(id) && !IsChalice(id)).Concat(personalItems).ToArray();
     }
 
     // Steam sends only world managers. Seed the first room locally, since the outgoing
@@ -108,6 +130,8 @@ internal static class PersonalPickupSync
             savedSkills is not SkillManager.SkillsPersistenceData skills || skills.Skills == null)
             throw new InvalidOperationException("Missing personal stats or skills for Steam arrival.");
 
+        _personalInventory = personal.commonElements.Values.OfType<InventoryData>().FirstOrDefault();
+        BeginExchanges(statsId, stats);
         // Keep mutable session data separate from the original slot restored on disconnect.
         session.commonElements[statsId] = new EntityStats.StatsPersistenceData
         {
@@ -130,7 +154,7 @@ internal static class PersonalPickupSync
     private static IEnumerable<string> PersonalShopFlags(EventManager.FlagPersistenceData flags) =>
         (flags?.flags?.Keys.AsEnumerable() ?? Enumerable.Empty<string>())
         .Concat(flags?.flagsPreserve?.Keys.AsEnumerable() ?? Enumerable.Empty<string>())
-        .Where(IsPersonalNpcFlag);
+        .Where(flag => !ChaliceFlags.Contains(flag) && IsPersonalNpcFlag(flag));
 
     private static void CopyPersonalFlag(Dictionary<string, bool> personal, Dictionary<string, bool> host, string flag)
     {
@@ -142,14 +166,8 @@ internal static class PersonalPickupSync
             host.Remove(flag);
     }
 
-    internal static bool MergePersonalUpgrades(NativeSnapshot personal, InventoryData sessionInventory,
-        NativeSnapshot captured)
+    internal static bool MergePersonalUpgrades(NativeSnapshot personal, NativeSnapshot captured, InventoryData inventory)
     {
-        if (sessionInventory?.ownQuestItems == null ||
-            !personal.commonElements.TryGetValue(sessionInventory.UniqId, out var original) ||
-            original is not InventoryData inventory || inventory.ownQuestItems == null)
-            return false;
-
         bool changed = false;
         var flags = GetFlags(personal);
         if (flags?.flags == null || Core.Events == null)
@@ -159,47 +177,26 @@ internal static class PersonalPickupSync
             Core.Events.GetCurrentPersistentState(string.Empty, true) as EventManager.FlagPersistenceData;
         if (sessionFlags?.flags == null)
             return false;
-        foreach (string flag in VesselFlags)
-        {
-            if (!FlagSet(flags.flags, flag) && FlagSet(sessionFlags.flags, flag))
-            {
-                flags.flags[flag] = true;
-                changed = true;
-            }
-        }
-
-        foreach (string id in VesselIds)
-        {
-            if (FlagSet(flags.flags, id + "_USED"))
-                changed |= inventory.ownQuestItems.RemoveAll(item => StringComparer.OrdinalIgnoreCase.Equals(item, id)) > 0;
-            else if (sessionInventory.ownQuestItems.Any(item => StringComparer.OrdinalIgnoreCase.Equals(item, id)) &&
-                !inventory.ownQuestItems.Contains(id, StringComparer.OrdinalIgnoreCase))
-            {
-                inventory.ownQuestItems.Add(id);
-                changed = true;
-            }
-        }
-
+        changed |= MergeChalice(flags, sessionFlags, inventory);
         var personalFlagIds = PersonalShopFlags(sessionFlags).Concat(InventoryOwnershipFlags())
             .Distinct(StringComparer.OrdinalIgnoreCase);
         foreach (string flag in personalFlagIds)
         {
+            // The native FSM sets usage/offer flags before delivering these upgrades.
+            if (IsExchangeFlag(flag))
+                continue;
+            if (RequiresReward(flag))
+            {
+                if (FlagSet(sessionFlags.flags, flag) && !FlagSet(flags.flags, flag))
+                    RewardFlags.Add(flag);
+                continue;
+            }
             changed |= MergePersonalFlag(sessionFlags?.flags, flags.flags, flag);
             changed |= MergePersonalFlag(sessionFlags?.flagsPreserve, flags.flagsPreserve, flag);
         }
 
-        foreach (string id in PersonalUpgradeItems)
-        {
-            bool hadItem = inventory.ownQuestItems.Contains(id, StringComparer.OrdinalIgnoreCase);
-            bool hasItem = sessionInventory.ownQuestItems.Contains(id, StringComparer.OrdinalIgnoreCase);
-            if (hadItem == hasItem)
-                continue;
-            if (hasItem)
-                inventory.ownQuestItems.Add(id);
-            else
-                inventory.ownQuestItems.RemoveAll(item => StringComparer.OrdinalIgnoreCase.Equals(item, id));
-            changed = true;
-        }
+        if (_personalInventory != null)
+            changed |= CommitRewardFlags(personal, _personalInventory);
 
         var stats = Core.Logic?.Penitent?.Stats;
         NativeData current = null;
@@ -235,7 +232,7 @@ internal static class PersonalPickupSync
             return false;
 
         // A disconnect during a room load can expose the new body's default stats.
-        if ((stat == EntityStats.StatsTypes.MeaCulpa || stat == EntityStats.StatsTypes.Strength) && latest < before)
+        if (latest < before)
             return false;
         personal.permanetBonus[stat] = latest;
         return true;
@@ -251,16 +248,30 @@ internal static class PersonalPickupSync
     private static bool IsPersonalInventoryType(ItemType type) =>
         type is ItemType.Relic or ItemType.Bead or ItemType.Prayer or ItemType.Sword or ItemType.Collectible;
 
-    private static bool IsPersonalPickup(ScenePickup pickup)
+    private static string PersonalReward(Interactable pickup)
     {
-        var equipment = pickup.GetComponentInChildren<InteractableInventoryAdd>(true);
-        if (equipment != null && (IsPersonalInventoryType(equipment.itemType) || IsPersonalQuestItem(equipment.item)))
-            return true;
         var legacy = pickup.GetComponentInChildren<InteractableInvAdd>(true);
         if (legacy != null && (IsPersonalInventoryType(legacy.itemType) || IsPersonalQuestItem(legacy.item)))
-            return true;
-        var questItem = pickup.GetComponentInChildren<InteractableInventoryAddQuestItem>(true);
-        return questItem != null && IsPersonalQuestItem(questItem.questItem);
+            return legacy.item;
+        var equipment = pickup.GetComponentInChildren<InteractableInventoryAdd>(true);
+        if (equipment != null && (IsPersonalInventoryType(equipment.itemType) || IsPersonalQuestItem(equipment.item)))
+            return equipment.item;
+        var quest = pickup.GetComponentInChildren<InteractableInventoryAddQuestItem>(true);
+        return quest != null && IsPersonalQuestItem(quest.questItem) ? quest.questItem : null;
+    }
+
+    // A source may finish animating before OnUsePost has delivered its reward.
+    // Only persist the consumed state once the personal inventory has the item.
+    private static bool RewardReceived(string item)
+    {
+        if (IsPersonalQuestItem(item))
+            return EarnedItems.Contains(item);
+        if (_personalInventory == null)
+            return false;
+        bool Has(List<string> owned) => owned != null && owned.Contains(item, StringComparer.OrdinalIgnoreCase);
+        return Has(_personalInventory.ownRellics) || Has(_personalInventory.ownBeads) ||
+            Has(_personalInventory.ownPrayers) || Has(_personalInventory.ownCollectibleItems) ||
+            Has(_personalInventory.ownSwords) || HasHigherBead(_personalInventory.ownBeads, item);
     }
 
     internal static void RestorePersonalPickupSources(NativeSnapshot personal, NativeSnapshot session, string room)
@@ -274,16 +285,33 @@ internal static class PersonalPickupSync
         personal.sceneElements.TryGetValue(key, out var personalRoom);
         session.sceneElements.TryGetValue(key, out var sessionRoom);
 
-        foreach (var pickup in Object.FindObjectsOfType<ScenePickup>())
+        var pickups = Object.FindObjectsOfType<ScenePickup>().Cast<Interactable>()
+            .Concat(Object.FindObjectsOfType<Chest>().Cast<Interactable>());
+        foreach (var pickup in pickups)
         {
-            if (!BreakableSyncManager.IsRoomLayer(room, pickup.gameObject.scene.name) || !IsPersonalPickup(pickup))
+            if (!BreakableSyncManager.IsRoomLayer(room, pickup.gameObject.scene.name))
+                continue;
+            string item = PersonalReward(pickup);
+            if (string.IsNullOrEmpty(item))
                 continue;
             string id = pickup.GetPersistenID();
             if (string.IsNullOrEmpty(id))
                 continue;
             sources.Add(id);
+            UpgradeSources[key + "/" + id] = item;
             if (personalRoom != null && personalRoom.TryGetValue(id, out var state))
             {
+                // Only offer a missing pickup again if no exchange could have consumed it.
+                // Leave the original slot alone until the native interaction grants it.
+                if (IsConsumed(state) && CanReopen(item, personal))
+                {
+                    sessionRoom?.Remove(id);
+#if COOP_DEBUG_TOOLS
+                    string tag = KnotIds.Contains(item) ? "CoopKnots" : "CoopUpgrade";
+                    ModLog.Info($"[{tag}] Reopened {item} room={room}");
+#endif
+                    continue;
+                }
                 if (sessionRoom == null)
                     session.sceneElements.Add(key, sessionRoom = new Dictionary<string, NativeData>());
                 sessionRoom[id] = state;
@@ -293,15 +321,20 @@ internal static class PersonalPickupSync
         }
     }
 
-    internal static bool MergePersonalPickupSources(NativeSnapshot personal, NativeSnapshot session, bool inspectLiveRoom)
+    internal static bool MergeRecordedPickups(NativeSnapshot personal)
     {
-        if (session == null)
-            return false;
-
         bool changed = false;
         foreach (var scene in ConsumedPickupSources)
             foreach (var pickup in scene.Value)
                 changed |= CopyConsumedPickup(personal, scene.Key, pickup.Key, pickup.Value);
+        return changed;
+    }
+
+    internal static bool MergePersonalPickupSources(NativeSnapshot personal, NativeSnapshot session, bool inspectLiveRoom)
+    {
+        bool changed = MergeRecordedPickups(personal);
+        if (session == null)
+            return changed;
 
         string room = Core.LevelManager?.currentLevel?.LevelName;
         string currentRoom = room?.ToLowerInvariant();
@@ -309,7 +342,9 @@ internal static class PersonalPickupSync
         // only on disconnect, when the player may still be in the pickup room.
         if (inspectLiveRoom && currentRoom != null && VisitedPickupSources.TryGetValue(currentRoom, out var currentSources))
         {
-            foreach (var pickup in Resources.FindObjectsOfTypeAll<ScenePickup>())
+            var pickups = Resources.FindObjectsOfTypeAll<ScenePickup>().Cast<Interactable>()
+                .Concat(Resources.FindObjectsOfTypeAll<Chest>().Cast<Interactable>());
+            foreach (var pickup in pickups)
             {
                 var layer = pickup.gameObject.scene;
                 if (!layer.isLoaded || !BreakableSyncManager.IsRoomLayer(room, layer.name) || !pickup.Consumed)
@@ -336,12 +371,15 @@ internal static class PersonalPickupSync
     private static void RecordConsumedPickup(Interactable __instance, bool __0)
     {
         if (!__0 || !GuestWorldBaseline.Ready || !Main.Multiplayer.NetworkManager.IsConnected ||
-            !__instance.BeingUsed || __instance is not ScenePickup pickup)
+            __instance is not (ScenePickup or Chest))
             return;
+        var pickup = __instance;
         string room = Core.LevelManager?.currentLevel?.LevelName;
         string key = room?.ToLowerInvariant();
         string id = pickup.GetPersistenID();
-        if (key == null || !BreakableSyncManager.IsRoomLayer(room, pickup.gameObject.scene.name) ||
+        // InteractionEnd clears BeingUsed before setting Consumed.
+        if (key == null || string.IsNullOrEmpty(id) ||
+            !BreakableSyncManager.IsRoomLayer(room, pickup.gameObject.scene.name) ||
             !VisitedPickupSources.TryGetValue(key, out var sources) || !sources.Contains(id))
             return;
 
@@ -355,7 +393,7 @@ internal static class PersonalPickupSync
 
     private static bool CopyConsumedPickup(NativeSnapshot personal, string scene, string id, NativeData state)
     {
-        if (!IsConsumed(state))
+        if (!IsConsumed(state) || !UpgradeSources.TryGetValue(scene + "/" + id, out string item) || !RewardReceived(item))
             return false;
         if (!personal.sceneElements.TryGetValue(scene, out var room))
             personal.sceneElements.Add(scene, room = new Dictionary<string, NativeData>());
@@ -365,8 +403,9 @@ internal static class PersonalPickupSync
         return true;
     }
 
-    private static bool IsConsumed(NativeData state) =>
-        state != null && AccessTools.Field(state.GetType(), "Consumed")?.GetValue(state) is true;
+    internal static bool IsConsumed(NativeData state) =>
+        state != null && (AccessTools.Field(state.GetType(), "Consumed") ??
+            AccessTools.Field(state.GetType(), "AlreadyUsed"))?.GetValue(state) is true;
 
     [HarmonyPrefix]
     [HarmonyPatch(typeof(InventoryManager), nameof(InventoryManager.AddBaseObjectOrTears))]
@@ -382,18 +421,8 @@ internal static class PersonalPickupSync
         return false;
     }
 
-    [HarmonyPrefix]
-    [HarmonyPatch(typeof(Tools.Playmaker2.Action.ItemAddition), "executeAction")]
-    private static bool ProtectNativeReward(string __0, ItemType __1, ref bool __result)
-    {
-        if (!GuestWorldBaseline.Ready || !Main.Multiplayer.NetworkManager.IsConnected ||
-            !IsDuplicate(Core.InventoryManager, __0, __1))
-            return true;
-
-        __result = true;
-        return false;
-    }
-
+    // ItemAddition waits for its popup to close. Keep its native execution and
+    // intercept the duplicate at AddBaseObjectOrTears instead.
     private static bool IsDuplicate(InventoryManager inventory, string id, ItemType type)
     {
         if (inventory == null || string.IsNullOrEmpty(id))
@@ -401,12 +430,14 @@ internal static class PersonalPickupSync
         return type switch
         {
             ItemType.Relic => inventory.IsRelicOwned(id),
-            ItemType.Bead => inventory.IsRosaryBeadOwned(id),
+            ItemType.Bead => inventory.IsRosaryBeadOwned(id) ||
+                HasHigherBead(EarnedBeads, id) || HasHigherBead(_personalInventory?.ownBeads, id),
             ItemType.Prayer => inventory.IsPrayerOwned(id),
             ItemType.Sword => inventory.IsSwordOwned(id),
             ItemType.Collectible => inventory.IsCollectibleItemOwned(id),
             ItemType.Quest => IsPersonalQuestItem(id) &&
-                (inventory.IsQuestItemOwned(id) || Core.Events?.GetFlag(id + "_USED") == true),
+                (inventory.IsQuestItemOwned(id) || ExchangedItems.Contains(id) ||
+                 HasHigherStage(EarnedItems, ThornStages, id) || Core.Events?.GetFlag(id + "_USED") == true),
             _ => false
         };
     }

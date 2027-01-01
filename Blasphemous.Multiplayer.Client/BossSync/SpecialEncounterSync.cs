@@ -74,6 +74,7 @@ internal static class SpecialEncounterSync
         internal EnableStandByEnemies WaveAction;
         internal Coroutine WaveRoutine;
         internal readonly HashSet<EnemySpawnPoint> Wave = new();
+        internal readonly HashSet<Enemy> ReportedDeaths = new();
         internal readonly Dictionary<Gate, bool> InitialGates = new();
     }
 
@@ -92,6 +93,8 @@ internal static class SpecialEncounterSync
     }
 
     private static readonly Queue<LightningCue> PendingLightning = new();
+
+    internal static bool AmbushFinished => RoomEncounter.IsFinished(_phase);
 
     internal static bool IsWaiting => _phase == RoomEncounter.Waiting && (_startRequested || _readiness != null);
 
@@ -191,6 +194,10 @@ internal static class SpecialEncounterSync
         UpdatePartyGather(room, arena);
 
         Apply(room);
+        if (arena.Kind == RoomEncounterKind.PrisonAmbush && _applied == RoomEncounter.LayoutChanged &&
+            EnemySync.IsEncounterExecutor && EnemySync.IsRoomSyncActive)
+            WorldEventSync.ReportReplicatedDeaths(arena.Machine, arena.Wave, arena.ReportedDeaths);
+
         if (_needsTakeover && _applied != RoomEncounter.Waiting && !RoomEncounter.IsFinished(_applied) &&
             EnemySync.IsEncounterExecutor && Time.frameCount >= _actorsReadyAfterFrame)
             ResumeActors(arena);
@@ -227,6 +234,13 @@ internal static class SpecialEncounterSync
     private static void SetEntrance(Arena arena, Vector2 point)
     {
         _readiness = new BossSyncManager.ArenaReadiness { Entrance = point };
+        if (arena.Kind == RoomEncounterKind.PrisonAmbush)
+        {
+            _readiness.RequiredTrigger = arena.Machine.GetComponent<BoxCollider2D>();
+            WorldEventSync.SetGateBounds(_readiness, arena.InitialGates.Keys);
+            if (_readiness.GatherArea.HasValue)
+                return;
+        }
         foreach (var trigger in arena.Machine.GetComponents<Collider2D>())
         {
             if (!trigger.enabled || !trigger.isTrigger ||
@@ -290,8 +304,19 @@ internal static class SpecialEncounterSync
                 _catchingUp = _snapshotPhase && (EnemySync.IsEncounterExecutor || _phase == RoomEncounter.LayoutChanged);
                 try
                 {
+                    bool hasLivingWave = false;
+                    if (arena.Kind == RoomEncounterKind.PrisonAmbush)
+                    {
+                        foreach (var spawn in arena.Wave)
+                        {
+                            EnemySync.PrepareArenaEnemy(spawn);
+                            if (spawn != null && spawn.SpawnedEnemy != null && !spawn.SpawnedEnemy.Dead &&
+                                !EnemySync.IsEncounterEnemyDefeated(spawn.SpawnedEnemy))
+                                hasLivingWave = true;
+                        }
+                    }
                     Replay(arena, arena.Start);
-                    if (arena.WaveAction != null && (!_snapshotPhase || EnemySync.IsEncounterExecutor) &&
+                    if (hasLivingWave && arena.WaveAction != null && (!_snapshotPhase || EnemySync.IsEncounterExecutor) &&
                         ActivateStandby.Invoke(arena.WaveAction, null) is IEnumerator routine)
                         arena.WaveRoutine = arena.Machine.StartCoroutine(routine);
                 }

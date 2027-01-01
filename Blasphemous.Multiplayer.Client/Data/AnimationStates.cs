@@ -31,12 +31,12 @@ namespace Blasphemous.Multiplayer.Client.Data
             new PlayerAnimState("Falling", new string[] { "STICK_ON_WALL", "IS_CLIMBING_LADDER", "IS_GRABBING_CLIFF_LEDE", "GROUNDED", "AXIS_THRESHOLD" }, new bool[] { false, false, false, false, false }),
             new PlayerAnimState("Falling Forward", new string[] { "STICK_ON_WALL", "IS_CLIMBING_LADDER", "IS_GRABBING_CLIFF_LEDE", "GROUNDED" }, new bool[] { false, false, false, false }),
             new PlayerAnimState("Falling Over", new string[] { "GROUNDED" }, new bool[] { false }),
-            new PlayerAnimState("Falling Back Grounded", new string[] { }, new bool[] { }),
+            new PlayerAnimState("Falling Back Grounded", new string[] { "GROUNDED", "THROW", "RUNNING" }, new bool[] { true, false, false }),
             new PlayerAnimState("Landing", new string[] { "IS_CLIMBING_LADDER", "RUNNING", "GROUNDED" }, new bool[] { false, false, true }),
             new PlayerAnimState("Landing Running", new string[] { "IS_CLIMBING_LADDER", "GROUNDED" }, new bool[] { false, true }),
             new PlayerAnimState("HardLanding", new string[] { "GROUNDED" }, new bool[] { true }),
-            new PlayerAnimState("Grounding Over", new string[] { }, new bool[] { }),
-            new PlayerAnimState("penitent_getting_up", new string[] { }, new bool[] { }),
+            new PlayerAnimState("Grounding Over", new string[] { "GROUNDED", "THROW", "RUNNING" }, new bool[] { true, false, false }),
+            new PlayerAnimState("penitent_getting_up", new string[] { "GROUNDED", "THROW", "RUNNING" }, new bool[] { true, false, false }),
             
             // Wall, ladder, & ledge climbing
             new PlayerAnimState("WallClimbContact", new string[] { "STICK_ON_WALL" }, new bool[] { true }),

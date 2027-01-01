@@ -45,7 +45,7 @@ namespace Blasphemous.Multiplayer.Client.BossSync
         private readonly HashSet<string> _replayedArenaStarts = new();
         private readonly Dictionary<string, ArenaReadiness> _arenaReadiness = new();
         private readonly HashSet<BossFightManager> _committedNativeArenas = new();
-        private const float ArenaGatherRadius = 7f;
+        internal const float ArenaGatherRadius = 7f;
         private const float ArenaGatherSeconds = 1.25f;
         private readonly Dictionary<string, float> _heldHostIntroReleasedAt = new();
         private const float CombatRecoveryDelay = 5f;

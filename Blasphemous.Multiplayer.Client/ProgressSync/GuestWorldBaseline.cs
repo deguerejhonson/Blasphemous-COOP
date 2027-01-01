@@ -326,6 +326,7 @@ internal static class GuestWorldBaseline
                 throw new InvalidOperationException("Personal inventory was unavailable.");
             inventory.ownQuestItems = new List<string>(PersonalPickupSync.PrepareGuestInventory(personal, _pendingNative,
                 _pending.QuestItems, inventory.ownQuestItems ?? new List<string>()));
+            PersonalPickupSync.NormalizeBeads(inventory);
             _pendingNative.commonElements[inventory.UniqId] = inventory;
 
             CurrentSnapshot(Core.Persistence) = _pendingNative;
@@ -378,18 +379,24 @@ internal static class GuestWorldBaseline
             if (session == null || Core.InventoryManager == null ||
                 !session.commonElements.TryGetValue(Core.InventoryManager.GetPersistenID(), out var data) ||
                 data is not InventoryData captured)
+            {
+                MergeRecordedRewards(_personalNative, null);
                 return;
+            }
             inventory = captured;
         }
         else
             inventory = ReadInventory();
 
         if (inventory == null)
+        {
+            MergeRecordedRewards(_personalNative, null);
             return;
+        }
 
         var personal = _personalNative;
         _personalWritePending |= MergePersonalInventory(personal, inventory);
-        _personalWritePending |= PersonalPickupSync.MergePersonalUpgrades(personal, inventory, fromSnapshot ? session : null);
+        _personalWritePending |= PersonalPickupSync.MergePersonalUpgrades(personal, fromSnapshot ? session : null, inventory);
         _personalWritePending |= PersonalPickupSync.MergePersonalPickupSources(personal, session, inspectLiveRoom: !fromSnapshot);
         _personalWritePending |= CaptureEarnedAchievements(personal, fromSnapshot ? session : null);
         _personalWritePending |= CapturePersonalSwordSkills(personal);
@@ -460,12 +467,11 @@ internal static class GuestWorldBaseline
                 // The outgoing native save already captured the last complete room.
                 if (_sessionInstalled && stableRoom)
                     MergePersonalProgress(session, fromSnapshot: false);
-                else if (_sessionInstalled && Core.InventoryManager != null)
+                else if (_sessionInstalled)
                 {
-                    // Spectator travel can skip the outgoing save. Recover additions
-                    // only, without replacing upgrades with an incomplete body's data.
-                    _personalWritePending |= MergePersonalInventory(personal, ReadInventory());
-                    _personalProgressChanged |= _personalWritePending;
+                    // Spectator travel can skip the outgoing save. Keep additions and
+                    // confirmed knot exchanges without trusting a replacement body.
+                    MergeRecordedRewards(personal, ReadInventory());
                 }
             }
             finally
@@ -527,7 +533,7 @@ internal static class GuestWorldBaseline
         _personalPosition = null;
     }
 
-    private static AchievementsManager.AchievementPersistenceData PersonalAchievements(NativeSnapshot personal) =>
+    internal static AchievementsManager.AchievementPersistenceData PersonalAchievements(NativeSnapshot personal) =>
         Core.AchievementsManager != null &&
         personal.commonElements.TryGetValue(Core.AchievementsManager.GetPersistenID(), out var state)
             ? state as AchievementsManager.AchievementPersistenceData : null;
@@ -577,6 +583,16 @@ internal static class GuestWorldBaseline
     private static InventoryData ReadInventory() =>
         Core.InventoryManager?.GetCurrentPersistentState(string.Empty, true) as InventoryData;
 
+    private static void MergeRecordedRewards(NativeSnapshot personal, InventoryData session)
+    {
+        if (session != null)
+            _personalWritePending |= MergePersonalInventory(personal, session);
+        else if (personal.commonElements.Values.OfType<InventoryData>().FirstOrDefault() is InventoryData inventory)
+            _personalWritePending |= PersonalPickupSync.MergePersonalItems(personal, inventory, null);
+        _personalWritePending |= PersonalPickupSync.MergeRecordedPickups(personal);
+        _personalProgressChanged |= _personalWritePending;
+    }
+
     private static bool MergePersonalInventory(NativeSnapshot personal, InventoryData session)
     {
         if (session == null || !personal.commonElements.TryGetValue(session.UniqId, out var state) ||
@@ -586,7 +602,8 @@ internal static class GuestWorldBaseline
             AddOwned(inventory.ownBeads, session.ownBeads) |
             AddOwned(inventory.ownPrayers, session.ownPrayers) |
             AddOwned(inventory.ownCollectibleItems, session.ownCollectibleItems) |
-            AddOwned(inventory.ownSwords, session.ownSwords);
+            AddOwned(inventory.ownSwords, session.ownSwords) |
+            PersonalPickupSync.MergePersonalItems(personal, inventory, session);
     }
 
     private static bool AddOwned(List<string> personal, List<string> session)
@@ -737,12 +754,34 @@ internal static class GuestWorldBaseline
         yield return load;
     }
 
+    // LoadGameWithOutRespawn also reads slots for Boss Rush, arcade and migrations.
+    // Only a campaign Continue may repair the selected slot.
+    private static int _continuingSlot = -1;
+
+    [HarmonyPrefix, HarmonyPatch(typeof(PersistentManager), nameof(PersistentManager.LoadGame))]
+    private static void BeginContinue(int __0, out int __state)
+    {
+        __state = _continuingSlot;
+        _continuingSlot = __0;
+    }
+
+    [HarmonyFinalizer, HarmonyPatch(typeof(PersistentManager), nameof(PersistentManager.LoadGame))]
+    private static void EndContinue(int __state) => _continuingSlot = __state;
+
     [HarmonyPrefix]
     [HarmonyPatch(typeof(PersistentManager), "LoadSnapShot")]
-    private static void PreparePersonalRoomPickups(NativeSnapshot __0, string __1)
+    private static void PreparePersonalSnapshot(NativeSnapshot __0, string __1, bool __2, string __3)
     {
-        if (__0 == null || string.IsNullOrEmpty(__1))
+        if (__0 == null)
             return;
+        if (string.IsNullOrEmpty(__1))
+        {
+            if (__2 && _continuingSlot >= 0 && !string.IsNullOrEmpty(__3) &&
+                !Ready && !HasPendingWorld && !IsReturning && !_writingPersonal &&
+                ReferenceEquals(__0, CurrentSnapshot(Core.Persistence)))
+                PersonalUpgradeRecovery.TryRecover(__0, __3, _continuingSlot);
+            return;
+        }
         if (Ready && __0 != _personalNative)
             PersonalPickupSync.RestorePersonalPickupSources(_personalNative, __0, __1);
     }

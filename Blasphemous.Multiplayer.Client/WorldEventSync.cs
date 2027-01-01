@@ -30,6 +30,7 @@ internal static class WorldEventSync
         internal readonly WorldEvent Definition;
         internal PlayMakerFSM Machine;
         internal Transform Anchor;
+        internal Gate CounterExit;
         internal readonly Dictionary<Gate, bool> Gates = new();
         internal readonly HashSet<EnemySpawnPoint> Wave = new();
         internal readonly HashSet<Enemy> ReportedDeaths = new();
@@ -48,6 +49,9 @@ internal static class WorldEventSync
     private static readonly Dictionary<string, Attempt> Attempts = new();
     private static readonly MethodInfo SetGate = AccessTools.DeclaredMethod(typeof(Gate), "Open");
     private static readonly MethodInfo ReportDeath = AccessTools.DeclaredMethod(typeof(EntityDead), "Dead");
+    private static PlayMakerFSM _counter;
+    private static readonly HashSet<EnemySpawnPoint> CounterActors = new();
+    private static readonly HashSet<Enemy> CounterDeaths = new();
     private static FsmState _replaying;
     private static bool _releasingLocally;
     private static string Room => Core.LevelManager?.currentLevel?.LevelName;
@@ -68,7 +72,15 @@ internal static class WorldEventSync
         }
     }
 
-    internal static void ClearRoom() => Attempts.Clear();
+    internal static void RegisterCounterActor(EnemySpawnPoint spawn) => CounterActors.Add(spawn);
+
+    internal static void ClearRoom()
+    {
+        Attempts.Clear();
+        _counter = null;
+        CounterActors.Clear();
+        CounterDeaths.Clear();
+    }
 
     internal static void ReleaseHeldTransitions()
     {
@@ -106,6 +118,7 @@ internal static class WorldEventSync
 
     internal static void ResetAttempt()
     {
+        CounterDeaths.Clear();
         foreach (var attempt in Attempts.Values)
         {
             if (attempt.Completed || attempt.Phase == WorldEvent.Finished || attempt.Machine == null)
@@ -203,6 +216,9 @@ internal static class WorldEventSync
         if (Attempts.Count == 0 || !Connected)
             return;
 
+        if (_counter != null && _counter.isActiveAndEnabled)
+            ReportReplicatedDeaths(_counter, CounterActors, CounterDeaths);
+
         foreach (var attempt in new List<Attempt>(Attempts.Values))
         {
             if (!Bind(attempt))
@@ -233,13 +249,16 @@ internal static class WorldEventSync
             {
                 if (!ReadyToStart(attempt))
                     continue;
+                if (UsesNamedWaves(definition))
+                    EnemySync.PrepareArenaStandby(definition);
                 attempt.Started = true;
                 string entry = attempt.Phase == WorldEvent.Resumed && definition.Resume != null ? definition.Resume : definition.Start;
                 Replay(attempt, entry);
             }
 
-            if (attempt.Started && !attempt.Completed && !definition.IsBell)
-                ReportReplicatedDeaths(attempt);
+            if (attempt.Started && !attempt.Completed && !definition.IsBell &&
+                (!EnemySync.IsEncounterExecutor || UsesNamedWaves(definition)))
+                ReportReplicatedDeaths(attempt.Machine, attempt.Wave, attempt.ReportedDeaths);
 
             if (attempt.Phase == WorldEvent.Finished && !attempt.Completed)
             {
@@ -248,7 +267,9 @@ internal static class WorldEventSync
                 attempt.Completed = true;
                 attempt.HeldEnd = false;
                 attempt.WaveRevision++;
-                if (definition.IsConfessor)
+                if (definition.CounterExitGate != null)
+                    SetGateOpen(attempt.CounterExit, open: true, silent: true);
+                else if (definition.IsConfessor)
                     FinishConfessor(attempt);
                 else if (attempt.Started)
                     Replay(attempt, definition.End);
@@ -395,10 +416,33 @@ internal static class WorldEventSync
     private static bool Bind(Attempt attempt, PlayMakerFSM machine)
     {
         var definition = attempt.Definition;
-        if (machine.Fsm?.GetState(definition.Start) == null || machine.Fsm.GetState(definition.End) == null)
+        if (machine.Fsm?.GetState(definition.Start) == null ||
+            (definition.End != null && machine.Fsm.GetState(definition.End) == null))
             return false;
         if (attempt.Machine == machine)
             return true;
+
+        if (definition.CounterExitGate != null)
+        {
+            if (_counter == null)
+                foreach (var candidate in Object.FindObjectsOfType<PlayMakerFSM>())
+                    if (candidate.name == "DeadCount" && candidate.FsmName == "DeadCount" &&
+                        candidate.gameObject.scene == machine.gameObject.scene)
+                    {
+                        _counter = candidate;
+                        break;
+                    }
+            if (_counter == null)
+                return false;
+            foreach (var gate in Object.FindObjectsOfType<Gate>())
+                if (gate.name == definition.CounterExitGate && gate.gameObject.scene == machine.gameObject.scene)
+                {
+                    attempt.CounterExit = gate;
+                    break;
+                }
+            if (attempt.CounterExit == null)
+                return false;
+        }
 
         Transform anchor = machine.transform;
         if (definition.Anchor != null)
@@ -423,6 +467,8 @@ internal static class WorldEventSync
         CaptureGates(attempt, definition.Start);
         CaptureGates(attempt, definition.Resume);
         CaptureGates(attempt, definition.OpenGates);
+        if (attempt.CounterExit != null)
+            attempt.Gates[attempt.CounterExit] = attempt.CounterExit.IsOpenOrActivated();
         return true;
     }
 
@@ -471,12 +517,57 @@ internal static class WorldEventSync
     private static BossSyncManager.ArenaReadiness CreateEntrance(Attempt attempt)
     {
         var trigger = attempt.Definition.IsBell ? null : attempt.Machine.GetComponent<Collider2D>();
-        return new BossSyncManager.ArenaReadiness
+        // D03Z03S05 uses a solid box with PlayMakerTriggerEnter2D. Its
+        // bounds still describe the fight floor. Do not change its physics.
+        bool gated = (UsesNamedWaves(attempt.Definition) && !attempt.Definition.IsElevator) ||
+            attempt.CounterExit != null;
+        var readiness = new BossSyncManager.ArenaReadiness
         {
             Entrance = attempt.Anchor.position,
             WholeRoom = attempt.Definition.GatherInRoom,
-            RequiredTrigger = trigger != null && trigger.isTrigger ? trigger : null
+            RequiredTrigger = trigger != null && (trigger.isTrigger || (gated && trigger is BoxCollider2D))
+                ? trigger : null
         };
+        if (gated)
+        {
+            SetGateBounds(readiness, attempt.Gates.Keys);
+            if (attempt.Definition.Id == "chest" && attempt.Gates.Count == 1 && trigger == null)
+            {
+                // D01Z04S07 starts by touching the chest. Extend the existing
+                // gathering distance towards its only door, stopping inside it.
+                foreach (var gate in attempt.Gates.Keys)
+                {
+                    if (gate == null)
+                        break;
+                    var chest = readiness.Entrance;
+                    float x = gate.transform.position.x;
+                    const float radius = BossSyncManager.ArenaGatherRadius;
+                    if (x < chest.x - radius)
+                        readiness.GatherArea = Rect.MinMaxRect(x + GateInset, chest.y - radius,
+                            chest.x + radius, chest.y + radius);
+                }
+            }
+        }
+        return readiness;
+    }
+
+    private const float GateInset = 1.25f;
+
+    // The native switch still requests combat. Only the gathering check uses
+    // the walkable side of the gates, at the height of this FSM's trigger.
+    internal static void SetGateBounds(BossSyncManager.ArenaReadiness readiness, IEnumerable<Gate> gates)
+    {
+        float left = float.PositiveInfinity, right = float.NegativeInfinity;
+        foreach (var gate in gates)
+        {
+            if (gate == null)
+                return;
+            left = Mathf.Min(left, gate.transform.position.x);
+            right = Mathf.Max(right, gate.transform.position.x);
+        }
+        if (left + GateInset < right - GateInset && readiness.EntranceBox is Rect box &&
+            box.center.x > left && box.center.x < right)
+            readiness.GatherArea = Rect.MinMaxRect(left + GateInset, box.yMin, right - GateInset, box.yMax);
     }
 
     private static void Replay(Attempt attempt, string state)
@@ -603,6 +694,26 @@ internal static class WorldEventSync
     {
         private static bool Prefix(ActionableActivation __instance)
         {
+            if (_counter != null && __instance.Fsm == _counter.Fsm && Connected)
+            {
+                var exit = GetGate(__instance);
+                if (exit != null)
+                    foreach (var stage in Attempts.Values)
+                        if (stage.CounterExit == exit)
+                        {
+                            if (EnemySync.IsEncounterExecutor && stage.Started)
+                            {
+                                stage.Completed = true;
+                                stage.NextSend = 0f;
+                            }
+                            // A snapshot may have opened it before the native counter caught up.
+                            if (!exit.IsOpenOrActivated())
+                                return true;
+                            __instance.Finish();
+                            return false;
+                        }
+                return true;
+            }
             if (ForFsm(__instance.Fsm) is not Attempt attempt || !attempt.Started)
                 return true;
             var definition = attempt.Definition;
@@ -623,6 +734,41 @@ internal static class WorldEventSync
             __instance.Finish();
             return false;
         }
+    }
+
+    // The west and east rooftop FSMs share a scene, but have different
+    // activation arrays, completion flags and gates. REGULAR actors belong to
+    // the post-combat layout and must never count towards a wave.
+    internal static WorldEvent ArenaFor(EnemySpawnPoint spawn)
+    {
+        string room = Room;
+        if (!spawn.SpawnOnArena)
+            return spawn.EntityName == "WAVE1" ? WorldEvent.Find(room, "elevator") : null;
+
+        if (room == "D06Z01S06")
+            return spawn.EntityName switch
+            {
+                "WAVE1" => WorldEvent.Find(room, "roof-west"),
+                "WAVE3" => WorldEvent.Find(room, "roof-east"),
+                _ => null
+            };
+        return WorldEvent.Find(room, "confessor") ?? WorldEvent.Find(room, "ghosts") ??
+            WorldEvent.Find(room, "mixed") ?? WorldEvent.Find(room, "chest") ?? WorldEvent.Find(room, "roof");
+    }
+
+    private static bool UsesNamedWaves(WorldEvent definition) =>
+        definition.Id is "ghosts" or "mixed" or "roof" or "roof-west" or "roof-east" or "chest" or "elevator";
+
+    internal static bool ArenaFinished(EnemySpawnPoint spawn)
+    {
+        if (spawn == null)
+            return true;
+        if (!spawn.SpawnOnArena && SpecialEncounterSync.IsAmbushSpawn(spawn))
+            return SpecialEncounterSync.AmbushFinished;
+        foreach (var attempt in Attempts.Values)
+            if ((attempt.Completed || attempt.Phase == WorldEvent.Finished) && ArenaFor(spawn) == attempt.Definition)
+                return true;
+        return false;
     }
 
     internal static bool IsWaveSpawn(EnemySpawnPoint spawn)
@@ -653,7 +799,58 @@ internal static class WorldEventSync
             foreach (var value in __instance.EnemySpawnPoint.Values)
                 if (value is GameObject point && point.GetComponentInChildren<EnemySpawnPoint>(true) is EnemySpawnPoint spawn &&
                     spawn != null && attempt.Wave.Add(spawn))
-                    EnemySync.RegisterSpawn(spawn);
+                {
+                    if (EnemySync.IsManagedArenaPoint(spawn))
+                        EnemySync.PrepareArenaEnemy(spawn);
+                    else
+                        EnemySync.RegisterSpawn(spawn);
+                }
+        }
+    }
+
+    // This is the actual activation, even when the FSM entered the wave before
+    // the local attempt was bound. Do not replay a delayed local spawn over a
+    // live replica, or start its effect for a death already received.
+    [HarmonyPatch(typeof(EnemySpawnPoint), nameof(EnemySpawnPoint.SpawnEnemyOnArena))]
+    private static class NativeArenaSpawn
+    {
+        private static bool Prefix(EnemySpawnPoint __instance)
+        {
+            if (!Connected || !EnemySync.IsRoomSyncActive || !EnemySync.IsManagedArenaPoint(__instance))
+                return true;
+            if (ArenaFinished(__instance))
+                return false;
+            EnemySync.PrepareArenaEnemy(__instance);
+            var enemy = __instance.SpawnedEnemy;
+            return enemy != null && !enemy.Dead && !enemy.gameObject.activeSelf &&
+                !EnemySync.IsEncounterEnemyDefeated(enemy);
+        }
+    }
+
+    // SpawnEnemyOnArena waits after the effect. The actor can die or be
+    // replaced during that wait, especially when the guest joins mid-wave.
+    [HarmonyPatch(typeof(EnemySpawnPoint), "SetEnemyActive")]
+    private static class DelayedArenaSpawn
+    {
+        private static void Postfix(EnemySpawnPoint __instance, ref IEnumerator __result)
+        {
+            if (__result != null && Connected && EnemySync.IsRoomSyncActive && EnemySync.IsManagedArenaPoint(__instance))
+                __result = ActivateIfAlive(__result, __instance, __instance.SpawnedEnemy);
+        }
+
+        private static IEnumerator ActivateIfAlive(IEnumerator native, EnemySpawnPoint spawn, Enemy enemy)
+        {
+            try
+            {
+                while (spawn != null && enemy != null && spawn.SpawnedEnemy == enemy && !enemy.Dead &&
+                    !enemy.gameObject.activeSelf && !ArenaFinished(spawn) &&
+                    !EnemySync.IsEncounterEnemyDefeated(enemy) && native.MoveNext())
+                    yield return native.Current;
+            }
+            finally
+            {
+                (native as IDisposable)?.Dispose();
+            }
         }
     }
 
@@ -745,6 +942,11 @@ internal static class WorldEventSync
     {
         private static bool Prefix(EntityDead __instance, Entity __0)
         {
+            if (_counter != null && __instance.Fsm == _counter.Fsm && __0 is Enemy counted)
+            {
+                CounterDeaths.Add(counted);
+                return true;
+            }
             if (ForFsm(__instance.Fsm) is not Attempt attempt || !attempt.Started || attempt.Completed)
                 return true;
             if (__0 is Penitent)
@@ -754,7 +956,11 @@ internal static class WorldEventSync
                         return false;
                 return true;
             }
-            return __0 is Enemy enemy && IsWaveActor(attempt, enemy);
+            if (__0 is not Enemy enemy || !IsWaveActor(attempt, enemy))
+                return false;
+            if (UsesNamedWaves(attempt.Definition))
+                attempt.ReportedDeaths.Add(enemy);
+            return true;
         }
     }
 
@@ -766,23 +972,26 @@ internal static class WorldEventSync
         return false;
     }
 
-    private static void ReportReplicatedDeaths(Attempt attempt)
+    // On a handoff, a previously mirrored kill has no local OnDeath.
+    // Let the native watcher recheck the squad even on the new executor.
+    internal static void ReportReplicatedDeaths(PlayMakerFSM machine, HashSet<EnemySpawnPoint> wave,
+        HashSet<Enemy> reportedDeaths)
     {
-        if (EnemySync.IsEncounterExecutor)
-            return;
-        foreach (var spawn in attempt.Wave)
+        bool executor = EnemySync.IsEncounterExecutor;
+        foreach (var spawn in wave)
         {
             var enemy = spawn != null ? spawn.SpawnedEnemy : null;
-            if (enemy == null || attempt.ReportedDeaths.Contains(enemy) || !EnemySync.IsEncounterEnemyDefeated(enemy))
+            if (enemy == null || (executor && enemy.Dead) || reportedDeaths.Contains(enemy) ||
+                !EnemySync.IsEncounterEnemyDefeated(enemy))
                 continue;
 
-            var state = attempt.Machine.Fsm.ActiveState;
+            var state = machine.Fsm.ActiveState;
             if (state?.Actions == null)
                 return;
             foreach (var action in state.Actions)
                 if (action is EntityDead watcher && watcher.Active && !watcher.Finished)
                 {
-                    attempt.ReportedDeaths.Add(enemy);
+                    reportedDeaths.Add(enemy);
                     ReportDeath.Invoke(watcher, new object[] { enemy });
                     return;
                 }

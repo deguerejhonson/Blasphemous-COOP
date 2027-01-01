@@ -28,7 +28,9 @@ using Gameplay.GameControllers.Entities.Weapon;
 using Gameplay.GameControllers.Penitent;
 using Gameplay.GameControllers.Penitent.Prayers;
 using HarmonyLib;
+using Tools.Level.Layout;
 using UnityEngine;
+using MasterShaderEffects = Gameplay.GameControllers.Effects.Entity.MasterShaderEffects;
 
 namespace Blasphemous.Multiplayer.Client;
 
@@ -42,6 +44,36 @@ internal sealed class PenitentSkillVisualSync : MonoBehaviour
     private const float TrailTimeout = 2f;
     private const float TrailPositionTolerance = 0.06f;
     private const string TrailPalette = "_PaletteTex";
+
+    [HarmonyPostfix]
+    [HarmonyPatch(typeof(LevelInitializer), "ColorizePlayer")]
+    private static void OnPlayerColorized(LevelInitializer __instance)
+    {
+        var players = Main.Multiplayer?.OtherPlayerManager;
+        if (players == null || __instance != Core.Logic?.CurrentLevelConfig)
+            return;
+        foreach (var player in players.AllActivePlayers)
+            if (player != null)
+                player.RefreshLevelColor();
+    }
+
+    internal static void ApplyLevelColor(SpriteRenderer renderer)
+    {
+        var level = Core.Logic?.CurrentLevelConfig;
+        var material = renderer.sharedMaterial;
+        if (level == null || material == null || !material.HasProperty("_ColorizeStrength"))
+            return;
+
+        // The native Penitent uses ColorizePlayer independently of the generic Start opt-in.
+        var effects = renderer.GetComponent<MasterShaderEffects>();
+        if (effects == null)
+            effects = renderer.gameObject.AddComponent<MasterShaderEffects>();
+        effects.applyLevelEffects = false;
+        if (Math.Abs(level.colorizeAmount) < Mathf.Epsilon)
+            effects.DeactivateColorize();
+        else
+            level.ApplyLevelColorEffects(effects);
+    }
 
     private sealed class NativeFrame
     {

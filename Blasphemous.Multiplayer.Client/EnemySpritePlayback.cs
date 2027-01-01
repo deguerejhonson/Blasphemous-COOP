@@ -24,6 +24,8 @@ internal sealed class EnemySpritePlayback
     private static float _scanAfter;
     private static readonly EnemySpritePlayback BossSampler = new();
     private AnimationClip _clip;
+    private RuntimeAnimatorController _localController;
+    private Dictionary<int, AnimationClip> _localClips;
     private float _phase, _rate, _stamp;
     private int _key;
 
@@ -102,6 +104,34 @@ internal sealed class EnemySpritePlayback
         if (BossSampler.Sample(state.normalizedTime) != renderer.sprite) return false;
         sprite = phase == state.normalizedTime ? renderer.sprite : BossSampler.Sample(phase);
         return sprite != null;
+    }
+
+    // On a cache miss, use only unambiguous clips bound to this exact prefab.
+    // Sampling runs on the isolated renderer, so no attack/death callbacks fire.
+    internal Sprite SampleLocal(Animator animator, int key, float phase)
+    {
+        if (animator == null || animator.runtimeAnimatorController == null || key == 0 ||
+            !(phase >= 0f && phase < 1000000f) || Failed.Contains(key))
+            return null;
+        if (_localController != animator.runtimeAnimatorController)
+        {
+            _localController = animator.runtimeAnimatorController;
+            _localClips = new Dictionary<int, AnimationClip>();
+            foreach (var clip in _localController.animationClips)
+            {
+                if (clip == null)
+                    continue;
+                int hash = Animator.StringToHash(clip.name);
+                _localClips[hash] = _localClips.TryGetValue(hash, out var previous) && previous != clip ? null : clip;
+            }
+        }
+        if (!_localClips.TryGetValue(key, out var match) || match == null)
+            return null;
+        _clip = match;
+        _key = key;
+        var sprite = Sample(phase);
+        _clip = null;
+        return sprite;
     }
 
     internal void Stop() => _clip = null;

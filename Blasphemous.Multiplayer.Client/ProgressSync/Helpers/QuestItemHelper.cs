@@ -10,6 +10,8 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers
     {
         public void ApplyProgress(ProgressUpdate progress)
         {
+            if (PersonalPickupSync.IsChalice(progress.Id))
+                return;
             if (progress.Value == 1)
                 Core.InventoryManager.RemoveQuestItem(progress.Id);
             else
@@ -26,6 +28,8 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers
         {
             foreach (QuestItem questItem in Core.InventoryManager.GetQuestItemOwned())
             {
+                if (PersonalPickupSync.IsChalice(questItem.id))
+                    continue;
                 ProgressUpdate progress = new ProgressUpdate(questItem.id, ProgressType.QuestItem, 0);
                 Main.Multiplayer.NetworkManager.SendProgress(progress);
             }
@@ -39,8 +43,7 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers
         {
             if (!Main.Multiplayer.ProgressManager.CurrentlyUpdatingProgress)
             {
-                // Don't sync chalice quest
-                if (questItem.id == "QI76" || questItem.id == "QI77")
+                if (questItem == null || PersonalPickupSync.IsChalice(questItem.id))
                     return;
 
                 ProgressUpdate progress = new ProgressUpdate(questItem.id, ProgressType.QuestItem, 0);
@@ -55,8 +58,7 @@ namespace Blasphemous.Multiplayer.Client.ProgressSync.Helpers
         {
             if (!Main.Multiplayer.ProgressManager.CurrentlyUpdatingProgress)
             {
-                // Don't sync chalice quest
-                if (questItem.id == "QI75" || questItem.id == "QI76" || questItem.id == "QI77")
+                if (questItem == null || PersonalPickupSync.IsChalice(questItem.id))
                     return;
 
                 ProgressUpdate progress = new ProgressUpdate(questItem.id, ProgressType.QuestItem, 1);
