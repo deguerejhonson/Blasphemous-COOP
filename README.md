@@ -4,7 +4,7 @@
 
 **[⬇️ Download Blasphemous COOP — Latest Release](https://github.com/deguerejhonson/Blasphemous-COOP/releases/latest)**
 
-**Status:** Public Beta · Windows / Steam · Feedback Welcome
+**Status:** Public · Windows / Steam · Feedback Welcome
 
 Experience the world of Blasphemous together in a cooperative multiplayer adventure.
 
@@ -52,7 +52,7 @@ Built upon the foundations of the original Blasphemous Multiplayer project, this
 
 ## Public Beta — Feedback Wanted
 
-**Blasphemous COOP v2.8.52 is available for community testing.**
+**Blasphemous COOP is available for community testing.**
 
 The project has undergone extensive development and internal testing, but a complete cooperative campaign has not yet been validated.
 
